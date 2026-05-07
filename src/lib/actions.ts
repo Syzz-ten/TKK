@@ -1,0 +1,484 @@
+'use server'
+
+import { revalidatePath } from 'next/cache'
+import { redirect } from 'next/navigation'
+
+import { launchSessionBrowser } from '@/lib/browser/launch'
+import { buildTikTokSearchUrl } from '@/lib/browser/paths'
+import { normalizeFrameTimestamps } from '@/lib/domain/video-metrics'
+import { spawnDetachedTsx } from '@/lib/process'
+import {
+  collectTikTokSessionStateSample,
+  inferTikTokSessionState,
+  resolvePersistedTikTokSessionState,
+} from '@/lib/tiktok/session-state'
+import {
+  createCrawlSession,
+  createMonitoredAccount,
+  createSessionProfile,
+  createSourcingTask,
+  createTaskPreset,
+  extendSourcingTaskCollectedLimit,
+  getActiveSessionProfile,
+  getSourcingTaskById,
+  getSessionProfileById,
+  getTaskPresetById,
+  hideSessionProfile,
+  setSourcingTaskUiVisibility,
+  hideTaskPreset,
+  saveAnalysisEvaluation,
+  setActiveSessionProfile,
+  updateSessionProfile,
+  updateSessionProfileLoginState,
+  updateTaskPreset,
+} from '@/lib/repository'
+import { updateRuntimeSettings } from '@/lib/runtime-settings'
+import type { AnalysisEvaluationStatus, SessionLoginState, SessionProfile, TaskPreset } from '@/lib/types'
+
+function revalidateCorePages() {
+  revalidatePath('/')
+  revalidatePath('/sessions')
+  revalidatePath('/tasks')
+  revalidatePath('/accounts')
+}
+
+function runSessionWorker(scriptRelativePath: string, sessionId: string, keywordText: string, message: string) {
+  updateSessionProfileLoginState({
+    sessionId,
+    loginState: 'checking',
+    loginStateDetail: 'unknown',
+    message,
+  })
+
+  spawnDetachedTsx(scriptRelativePath, [sessionId, buildTikTokSearchUrl(keywordText)])
+}
+
+function launchSessionForManualLogin(sessionId: string, _keywordText: string, message: string) {
+  updateSessionProfileLoginState({
+    sessionId,
+    loginState: 'checking',
+    loginStateDetail: 'unknown',
+    message,
+  })
+
+  spawnDetachedTsx('scripts/manual-session-launcher.ts', [sessionId, 'https://www.tiktok.com/'])
+}
+
+function refreshSessionBrowserState(sessionId: string, keywordText: string, message: string) {
+  runSessionWorker('scripts/check-session-state.ts', sessionId, keywordText, message)
+}
+
+function sessionNeedsAttention(state: SessionLoginState | undefined) {
+  return state !== 'ready'
+}
+
+function sessionRefreshStateIsTerminal(state: SessionLoginState) {
+  return state !== 'checking' && state !== 'uncertain'
+}
+
+async function refreshSessionBrowserStateInline(sessionId: string, keywordText: string) {
+  const sessionProfile = getSessionProfileById(sessionId)
+  if (!sessionProfile) {
+    return null
+  }
+
+  updateSessionProfileLoginState({
+    sessionId,
+    loginState: 'checking',
+    loginStateDetail: 'unknown',
+    message: 'Opening the saved browser profile and checking whether TikTok still looks usable.',
+  })
+
+  const initialUrl = buildTikTokSearchUrl(keywordText)
+  const { page } = await launchSessionBrowser({
+    sessionProfile,
+    initialUrl,
+    forceNavigateToInitialUrl: true,
+  })
+
+  const startedAt = Date.now()
+  while (Date.now() - startedAt < 12000 && !page.isClosed()) {
+    const sample = await collectTikTokSessionStateSample(page)
+    const inferred = inferTikTokSessionState(sample)
+    const resolved = resolvePersistedTikTokSessionState(sessionProfile.loginState, inferred)
+
+    updateSessionProfileLoginState({
+      sessionId,
+      loginState: resolved.state,
+      loginStateDetail: resolved.detail,
+      message: resolved.message,
+    })
+
+    if (sessionRefreshStateIsTerminal(resolved.state)) {
+      return getSessionProfileById(sessionId)
+    }
+
+    await page.waitForTimeout(1000)
+  }
+
+  updateSessionProfileLoginState({
+    sessionId,
+    loginState: 'uncertain',
+    loginStateDetail: 'page_not_stable',
+    message: 'The saved browser profile was opened, but the TikTok page did not stabilize into a clearly reusable state yet.',
+  })
+
+  return getSessionProfileById(sessionId)
+}
+
+export async function createSessionProfileAction(formData: FormData) {
+  const name = String(formData.get('name') ?? '').trim()
+  if (!name) {
+    return
+  }
+
+  const result = createSessionProfile({
+    name,
+    platformUsername: String(formData.get('platformUsername') ?? '').trim(),
+    browserEngine: (String(formData.get('browserEngine') ?? 'chromium') ||
+      'chromium') as SessionProfile['browserEngine'],
+    notes: String(formData.get('notes') ?? '').trim(),
+  })
+
+  if (result.reusedExisting && result.session) {
+    setActiveSessionProfile(result.session.id)
+    updateSessionProfileLoginState({
+      sessionId: result.session.id,
+      loginState: result.session.loginState,
+      loginStateDetail: result.session.loginStateDetail,
+      message: result.session.platformUsername
+        ? `已复用绑定到 @${result.session.platformUsername} 的现有会话档案。`
+        : '已复用这个账号已有的会话档案。',
+    })
+  }
+
+  revalidateCorePages()
+}
+
+export async function updateSessionProfileAction(formData: FormData) {
+  const sessionId = String(formData.get('sessionId') ?? '').trim()
+  const name = String(formData.get('name') ?? '').trim()
+
+  if (!sessionId || !name) {
+    return
+  }
+
+  updateSessionProfile({
+    sessionId,
+    name,
+    platformUsername: String(formData.get('platformUsername') ?? '').trim(),
+    browserEngine: (String(formData.get('browserEngine') ?? 'chromium') ||
+      'chromium') as SessionProfile['browserEngine'],
+    notes: String(formData.get('notes') ?? '').trim(),
+  })
+
+  revalidateCorePages()
+  redirect('/sessions?sessionSaved=1')
+}
+
+export async function hideSessionProfileAction(formData: FormData) {
+  const sessionId = String(formData.get('sessionId') ?? '').trim()
+  if (!sessionId) {
+    return
+  }
+
+  hideSessionProfile(sessionId)
+  revalidateCorePages()
+}
+
+export async function setActiveSessionProfileAction(formData: FormData) {
+  const sessionId = String(formData.get('sessionId') ?? '').trim()
+  if (!sessionId) {
+    return
+  }
+
+  setActiveSessionProfile(sessionId)
+  revalidateCorePages()
+}
+
+export async function launchSessionBrowserAction(formData: FormData) {
+  const sessionId = String(formData.get('sessionId') ?? '').trim()
+  const keywordText = String(formData.get('keywordText') ?? '').trim()
+
+  if (!sessionId) {
+    return
+  }
+
+  launchSessionForManualLogin(
+    sessionId,
+    keywordText,
+    '已在 TikTok 首页打开保存的浏览器档案。请在该窗口完成手动登录，然后点击“刷新状态”验证会话。',
+  )
+  revalidateCorePages()
+}
+
+export async function refreshSessionLoginStateAction(formData: FormData) {
+  const sessionId = String(formData.get('sessionId') ?? '').trim()
+  const keywordText = String(formData.get('keywordText') ?? '').trim()
+
+  if (!sessionId) {
+    return
+  }
+
+  refreshSessionBrowserState(
+    sessionId,
+    keywordText,
+    '正在刷新已保存的登录状态，并检查这个 TikTok 账号当前是否仍可继续使用。',
+  )
+  revalidateCorePages()
+}
+
+export async function createTaskPresetAction(formData: FormData) {
+  const name = String(formData.get('name') ?? '').trim()
+  if (!name) {
+    return
+  }
+
+  const frameTimestamps = normalizeFrameTimestamps(
+    String(formData.get('frameTimestamps') ?? '1,3,8'),
+  )
+
+  createTaskPreset({
+    name,
+    keywordText: String(formData.get('keywordText') ?? '').trim(),
+    approvedCountTarget:
+      Number.parseInt(String(formData.get('approvedCountTarget') ?? '20'), 10) || 20,
+    collectedCountLimit:
+      Number.parseInt(String(formData.get('collectedCountLimit') ?? '100'), 10) || 100,
+    maxDurationSeconds:
+      Number.parseInt(String(formData.get('maxDurationSeconds') ?? '25'), 10) || 25,
+    frameTimestamps: frameTimestamps.length > 0 ? frameTimestamps : [1, 3, 8],
+    aiProviderMode: (String(formData.get('aiProviderMode') ?? 'off') ||
+      'off') as TaskPreset['aiProviderMode'],
+    captureComments: formData.get('captureComments') === 'on',
+    commentsLimit: Number.parseInt(String(formData.get('commentsLimit') ?? '3'), 10) || 3,
+  })
+
+  revalidateCorePages()
+  redirect(`/tasks?presetSaved=1&presetName=${encodeURIComponent(name)}`)
+}
+
+export async function updateTaskPresetAction(formData: FormData) {
+  const presetId = String(formData.get('presetId') ?? '').trim()
+  const name = String(formData.get('name') ?? '').trim()
+
+  if (!presetId || !name) {
+    return
+  }
+
+  const frameTimestamps = normalizeFrameTimestamps(
+    String(formData.get('frameTimestamps') ?? '1,3,8'),
+  )
+
+  updateTaskPreset({
+    presetId,
+    name,
+    keywordText: String(formData.get('keywordText') ?? '').trim(),
+    approvedCountTarget:
+      Number.parseInt(String(formData.get('approvedCountTarget') ?? '20'), 10) || 20,
+    collectedCountLimit:
+      Number.parseInt(String(formData.get('collectedCountLimit') ?? '100'), 10) || 100,
+    maxDurationSeconds:
+      Number.parseInt(String(formData.get('maxDurationSeconds') ?? '25'), 10) || 25,
+    frameTimestamps: frameTimestamps.length > 0 ? frameTimestamps : [1, 3, 8],
+    aiProviderMode: (String(formData.get('aiProviderMode') ?? 'off') ||
+      'off') as TaskPreset['aiProviderMode'],
+    captureComments: formData.get('captureComments') === 'on',
+    commentsLimit: Number.parseInt(String(formData.get('commentsLimit') ?? '3'), 10) || 3,
+  })
+
+  revalidateCorePages()
+  redirect(`/tasks?presetUpdated=1&presetName=${encodeURIComponent(name)}`)
+}
+
+export async function hideTaskPresetAction(formData: FormData) {
+  const presetId = String(formData.get('presetId') ?? '').trim()
+  if (!presetId) {
+    return
+  }
+
+  hideTaskPreset(presetId)
+  revalidateCorePages()
+}
+
+export async function hideSourcingTaskAction(formData: FormData) {
+  const sourcingTaskId = String(formData.get('sourcingTaskId') ?? '').trim()
+  const taskName = String(formData.get('taskName') ?? '').trim()
+
+  if (!sourcingTaskId) {
+    return
+  }
+
+  setSourcingTaskUiVisibility({
+    sourcingTaskId,
+    hiddenInUi: true,
+  })
+
+  revalidateCorePages()
+  const query = taskName ? `?taskHidden=1&taskName=${encodeURIComponent(taskName)}` : '?taskHidden=1'
+  redirect(`/tasks${query}`)
+}
+
+export async function startCrawlSessionAction(formData: FormData) {
+  const presetId = String(formData.get('presetId') ?? '').trim()
+  const sessionId = String(formData.get('sessionId') ?? '').trim() || getActiveSessionProfile()?.id || ''
+  const keywordOverride = String(formData.get('keywordText') ?? '').trim()
+
+  const preset = presetId ? getTaskPresetById(presetId) : null
+  const keywordText = keywordOverride || preset?.keywordText || ''
+
+  if (!sessionId || !keywordText) {
+    return
+  }
+
+  let session = getSessionProfileById(sessionId)
+  if (session && sessionNeedsAttention(session.loginState)) {
+    session = await refreshSessionBrowserStateInline(sessionId, keywordText)
+  }
+
+  if (session && sessionNeedsAttention(session.loginState)) {
+    revalidateCorePages()
+    redirect(`/tasks?runBlocked=1&sessionState=${encodeURIComponent(session.loginState)}`)
+  }
+
+  const approvedCountTarget = preset?.approvedCountTarget ?? 20
+  const collectedCountLimit = preset?.collectedCountLimit ?? 100
+
+  const sourcingTaskId = createSourcingTask({
+    sessionProfileId: sessionId,
+    presetId: preset?.id ?? null,
+    keywordText,
+    approvedCountTarget,
+    collectedCountLimit,
+  })
+
+  const crawlSessionId = createCrawlSession({
+    sourcingTaskId,
+    sessionProfileId: sessionId,
+    presetId: preset?.id ?? null,
+    keywordText,
+    approvedCountTarget,
+    collectedCountLimit,
+    maxDurationSeconds: preset?.maxDurationSeconds ?? 25,
+    sourceContext: 'keyword_player',
+  })
+
+  spawnDetachedTsx('scripts/crawl-runner.ts', [crawlSessionId])
+  revalidateCorePages()
+  redirect(`/tasks?runStarted=1&crawlSessionId=${encodeURIComponent(crawlSessionId)}`)
+}
+
+export async function continueSourcingTaskAction(formData: FormData) {
+  const sourcingTaskId = String(formData.get('sourcingTaskId') ?? '').trim()
+  if (!sourcingTaskId) {
+    return
+  }
+
+  const sourcingTask = getSourcingTaskById(sourcingTaskId)
+  if (!sourcingTask || !sourcingTask.sessionProfileId || sourcingTask.approvedCount >= sourcingTask.approvedCountTarget) {
+    return
+  }
+
+  let session = getSessionProfileById(sourcingTask.sessionProfileId)
+  if (session && sessionNeedsAttention(session.loginState)) {
+    session = await refreshSessionBrowserStateInline(sourcingTask.sessionProfileId, sourcingTask.keywordText)
+  }
+
+  if (session && sessionNeedsAttention(session.loginState)) {
+    revalidateCorePages()
+    redirect(`/tasks?runBlocked=1&sessionState=${encodeURIComponent(session.loginState)}`)
+  }
+
+  const preset = sourcingTask.presetId ? getTaskPresetById(sourcingTask.presetId) : null
+  const additionalCollectedLimit = Math.max(10, preset?.collectedCountLimit ?? 100)
+  const extendedTask = extendSourcingTaskCollectedLimit({
+    sourcingTaskId: sourcingTask.id,
+    additionalCollectedLimit,
+    progressNote: `Continuation requested. Expanded collected limit by ${additionalCollectedLimit}.`,
+  })
+
+  if (!extendedTask) {
+    return
+  }
+
+  const crawlSessionId = createCrawlSession({
+    sourcingTaskId: extendedTask.id,
+    sessionProfileId: extendedTask.sessionProfileId,
+    presetId: extendedTask.presetId,
+    keywordText: extendedTask.keywordText,
+    approvedCountTarget: extendedTask.approvedCountTarget,
+    collectedCountLimit: extendedTask.collectedCountLimit,
+    maxDurationSeconds: preset?.maxDurationSeconds ?? 25,
+    sourceContext: 'keyword_player',
+  })
+
+  spawnDetachedTsx('scripts/crawl-runner.ts', [crawlSessionId])
+  revalidateCorePages()
+}
+
+export async function saveAnalysisEvaluationAction(formData: FormData) {
+  const videoId = String(formData.get('videoId') ?? '').trim()
+  const evaluationStatus = String(formData.get('evaluationStatus') ?? '').trim() as AnalysisEvaluationStatus
+  const reviewerNote = String(formData.get('reviewerNote') ?? '').trim() || null
+
+  if (!videoId || !['accepted', 'rejected', 'uncertain'].includes(evaluationStatus)) {
+    return
+  }
+
+  saveAnalysisEvaluation({
+    candidateId: String(formData.get('candidateId') ?? '').trim() || null,
+    videoId,
+    evaluationStatus,
+    reviewerNote,
+  })
+
+  revalidatePath('/videos')
+  revalidateCorePages()
+}
+
+export async function createMonitoredAccountAction(formData: FormData) {
+  const handle = String(formData.get('handle') ?? '').trim()
+  if (!handle) {
+    return
+  }
+
+  createMonitoredAccount({
+    handle,
+    displayName: String(formData.get('displayName') ?? '').trim(),
+    notes: String(formData.get('notes') ?? '').trim(),
+  })
+
+  revalidatePath('/')
+  revalidatePath('/accounts')
+}
+
+export async function updateRuntimeSettingsAction(formData: FormData) {
+  const scope = String(formData.get('scope') ?? '').trim()
+
+  if (scope === 'ocr') {
+    updateRuntimeSettings({
+      ocr_command: String(formData.get('ocrCommand') ?? '').trim(),
+      ocr_language: String(formData.get('ocrLanguage') ?? '').trim() || 'eng',
+    })
+  }
+
+  if (scope === 'local_ai') {
+    updateRuntimeSettings({
+      local_ai_label: String(formData.get('label') ?? '').trim(),
+      local_ai_endpoint: String(formData.get('endpoint') ?? '').trim(),
+      local_ai_model: String(formData.get('model') ?? '').trim(),
+      local_ai_api_key: String(formData.get('apiKey') ?? '').trim(),
+    })
+  }
+
+  if (scope === 'cloud_ai') {
+    updateRuntimeSettings({
+      cloud_ai_label: String(formData.get('label') ?? '').trim(),
+      cloud_ai_endpoint: String(formData.get('endpoint') ?? '').trim(),
+      cloud_ai_model: String(formData.get('model') ?? '').trim(),
+      cloud_ai_api_key: String(formData.get('apiKey') ?? '').trim(),
+    })
+  }
+
+  revalidateCorePages()
+}

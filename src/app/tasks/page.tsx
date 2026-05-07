@@ -1,0 +1,1347 @@
+import Image from 'next/image'
+
+import {
+  continueSourcingTaskAction,
+  createTaskPresetAction,
+  hideSourcingTaskAction,
+  hideTaskPresetAction,
+  launchSessionBrowserAction,
+  refreshSessionLoginStateAction,
+  startCrawlSessionAction,
+  updateTaskPresetAction,
+} from '@/lib/actions'
+import { TasksAutoRefresh } from '@/app/tasks/auto-refresh'
+import { TasksWorkbenchShell } from '@/app/tasks/workbench-shell'
+import { StatusPill } from '@/components/status-pill'
+import { buildFrameCaptureImageUrl } from '@/lib/frame-capture-url'
+import { getDictionary, getStatusLabel } from '@/lib/i18n'
+import { getCurrentLocale } from '@/lib/i18n.server'
+import {
+  getActiveSessionProfile,
+  getFocusedRunEvidenceSelection,
+  listCrawlSessionEventCounts,
+  listCrawlSessionRecentEventsChronological,
+  listCrawlSessions,
+  listSessionProfiles,
+  listSourcingTasks,
+  listTaskPresets,
+} from '@/lib/repository'
+import { buildRunStatusSummary, buildRuntimeMilestones } from '@/lib/runtime/run-status-summary'
+import {
+  classifyPausedRunState,
+  resolveTasksWorkbenchFocus,
+  type WorkbenchRunSignals,
+} from '@/lib/runtime/tasks-workbench'
+import type { AiAnalysisRecord, CrawlSessionEvent, ReviewFrameCapture } from '@/lib/types'
+import { localizeSessionName } from '@/lib/ui-labels'
+
+export const dynamic = 'force-dynamic'
+
+function normalizeQueryValue(value: string | string[] | undefined) {
+  if (Array.isArray(value)) {
+    return value[0] ?? ''
+  }
+
+  return value ?? ''
+}
+
+function getBrowserEngineLabel(engine: 'chromium' | 'chrome' | 'msedge') {
+  if (engine === 'chrome') {
+    return 'Google Chrome'
+  }
+
+  if (engine === 'msedge') {
+    return 'Microsoft Edge'
+  }
+
+  return 'Chromium'
+}
+
+function formatTimestamp(value: string, locale: 'zh-CN' | 'en') {
+  return new Date(value).toLocaleString(locale === 'zh-CN' ? 'zh-CN' : 'en-US')
+}
+
+function getSessionStateHint(locale: 'zh-CN' | 'en', state: string) {
+  if (locale === 'zh-CN') {
+    if (state === 'ready') {
+      return '当前激活会话最近一次已验证可用，可以直接启动任务。'
+    }
+    if (state === 'login_required' || state === 'expired') {
+      return '当前会话需要重新登录。系统会先重新打开浏览器，再允许启动任务。'
+    }
+    if (state === 'login_blocked') {
+      return '当前会话被 TikTok 登录弹层挡住了，必须先人工清除弹层后才能继续运行。'
+    }
+    if (state === 'restricted') {
+      return '当前激活会话疑似受限。建议先打开档案人工确认账号状态，再决定是否继续跑任务。'
+    }
+    if (state === 'rate_limited') {
+      return '当前激活会话触发了 TikTok 的频率限制。先不要连续重试登录，建议稍等一段时间后再试。'
+    }
+    if (state === 'checking') {
+      return '当前激活会话正在检测中，等待项目确认页面是否真正可运行。'
+    }
+    if (state === 'uncertain') {
+      return '当前会话还不能确定是否可运行。建议先刷新状态，必要时重新打开项目会话。'
+    }
+    return '当前激活会话还没有明确的登录有效性记录。'
+  }
+
+  if (state === 'ready') {
+    return 'The active session was recently verified as usable and can start a run.'
+  }
+  if (state === 'login_required' || state === 'expired') {
+    return 'The active session needs re-login before a run can start.'
+  }
+  if (state === 'login_blocked') {
+    return 'A TikTok login overlay is blocking this session. Clear it manually before running a task.'
+  }
+  if (state === 'restricted') {
+    return 'The active session looks restricted. Open the profile and confirm the account manually before running a task.'
+  }
+  if (state === 'rate_limited') {
+    return 'The active session is rate-limited right now. Wait before retrying.'
+  }
+  if (state === 'checking') {
+    return 'The active session is still being checked.'
+  }
+  if (state === 'uncertain') {
+    return 'The active session is open, but its TikTok state is still uncertain.'
+  }
+  return 'The active session does not have a confirmed login-validity record yet.'
+}
+
+function getHealthLabel(healthLevel: 'ok' | 'info' | 'warning' | 'danger', locale: 'zh-CN' | 'en') {
+  const labels = {
+    'zh-CN': {
+      ok: '正常',
+      info: '进行中',
+      warning: '需关注',
+      danger: '阻塞',
+    },
+    en: {
+      ok: 'OK',
+      info: 'Running',
+      warning: 'Needs attention',
+      danger: 'Blocked',
+    },
+  } as const
+
+  return labels[locale][healthLevel]
+}
+
+function getStageLabel(stage: string, locale: 'zh-CN' | 'en') {
+  const labels: Record<'zh-CN' | 'en', Record<string, string>> = {
+    'zh-CN': {
+      queued: '已排队',
+      launching_browser: '正在启动浏览器',
+      awaiting_manual_login: '等待人工登录',
+      awaiting_manual_capture: '等待人工确认',
+      running: '运行中',
+      paused: '已暂停',
+      browser_attached: '浏览器已接管',
+      entering_playback: '正在进入播放页',
+      playback_entered: '已进入播放页',
+      waiting_for_video_stability: '等待视频稳定',
+      video_stability_passed: '视频已稳定',
+      candidate_recorded: '候选已记录',
+      evidence_capture: '正在截图取证',
+      ocr: '正在 OCR',
+      analysis: '正在 AI 分析',
+      candidate_state: '候选状态已落库',
+      advance_requested: '准备切到下一条',
+      collecting: '正在采集',
+      enriching: '正在富化',
+      completed: '已完成',
+      blocked: '已阻塞',
+      failed: '失败',
+      unknown: '未知',
+    },
+    en: {
+      queued: 'Queued',
+      launching_browser: 'Launching browser',
+      awaiting_manual_login: 'Awaiting manual login',
+      awaiting_manual_capture: 'Awaiting manual confirmation',
+      running: 'Running',
+      paused: 'Paused',
+      browser_attached: 'Browser attached',
+      entering_playback: 'Entering playback',
+      playback_entered: 'Playback entered',
+      waiting_for_video_stability: 'Waiting for video stability',
+      video_stability_passed: 'Video stable',
+      candidate_recorded: 'Candidate recorded',
+      evidence_capture: 'Capturing evidence',
+      ocr: 'Running OCR',
+      analysis: 'Running AI analysis',
+      candidate_state: 'Candidate state updated',
+      advance_requested: 'Advance requested',
+      collecting: 'Collecting',
+      enriching: 'Enriching',
+      completed: 'Completed',
+      blocked: 'Blocked',
+      failed: 'Failed',
+      unknown: 'Unknown',
+    },
+  }
+
+  return labels[locale][stage] ?? stage
+}
+
+const structuredEventFields = [
+  { key: 'platformVideoId', zh: '视频 ID', en: 'Video ID' },
+  { key: 'candidateId', zh: '候选 ID', en: 'Candidate ID' },
+  { key: 'snapshotId', zh: '快照 ID', en: 'Snapshot ID' },
+  { key: 'workflowState', zh: '候选状态', en: 'Workflow state' },
+  { key: 'ocrStatus', zh: 'OCR 状态', en: 'OCR status' },
+  { key: 'analysisStatus', zh: 'AI 状态', en: 'AI status' },
+  { key: 'sourcePhase', zh: '来源阶段', en: 'Source phase' },
+] as const
+
+function readEventDataString(
+  eventData: Record<string, unknown> | null | undefined,
+  key: string,
+) {
+  const value = eventData?.[key]
+  if (typeof value === 'string' && value.trim()) {
+    return value
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value)
+  }
+  return null
+}
+
+function getStructuredEventDetails(
+  event: { eventData?: Record<string, unknown> | null } | null,
+  locale: 'zh-CN' | 'en',
+) {
+  const details: Array<{ label: string; value: string }> = []
+  if (!event) {
+    return details
+  }
+  for (const field of structuredEventFields) {
+    const value = readEventDataString(event.eventData, field.key)
+    if (!value) {
+      continue
+    }
+    details.push({
+      label: locale === 'zh-CN' ? field.zh : field.en,
+      value,
+    })
+  }
+  return details
+}
+
+function buildRunSignals(events: CrawlSessionEvent[]): WorkbenchRunSignals {
+  const latestEvent = events.at(-1) ?? null
+  const latestAuditableEvent =
+    [...events].reverse().find((event) => structuredEventFields.every((field) => {
+      if (field.key === 'workflowState' || field.key === 'ocrStatus' || field.key === 'analysisStatus' || field.key === 'sourcePhase') {
+        return true
+      }
+      return Boolean(readEventDataString(event.eventData, field.key))
+    })) ?? null
+
+  return {
+    latestEventType: latestEvent?.eventType ?? null,
+    latestAuditableEventType: latestAuditableEvent?.eventType ?? null,
+    latestEventCreatedAt: latestEvent?.createdAt ?? null,
+    latestAuditableEventCreatedAt: latestAuditableEvent?.createdAt ?? null,
+    hasManualActionEvent: events.some((event) =>
+      ['awaiting_manual_capture', 'awaiting_manual_login', 'candidate_retry_needed', 'evidence_gate_blocked'].includes(
+        event.eventType,
+      ),
+    ),
+    hasBlockingEvent: events.some((event) =>
+      ['attach_failed', 'enrichment_session_lost', 'ownership_blocked', 'runBlocked', 'run_blocked'].includes(
+        event.eventType,
+      ),
+    ),
+  }
+}
+
+function getEvidenceStatusLabel(
+  status: 'no_data' | 'empty_payload' | 'image_missing' | 'analysis_failed' | 'ready',
+  locale: 'zh-CN' | 'en',
+) {
+  const labels = {
+    'zh-CN': {
+      no_data: '暂无当前视频证据',
+      empty_payload: '证据记录为空',
+      image_missing: '截图文件缺失/不可读取',
+      analysis_failed: 'AI 分析失败',
+      ready: '证据可用',
+    },
+    en: {
+      no_data: 'No current video evidence',
+      empty_payload: 'Evidence rows are empty',
+      image_missing: 'Screenshot file missing or unreadable',
+      analysis_failed: 'AI analysis failed',
+      ready: 'Evidence ready',
+    },
+  } as const
+
+  return labels[locale][status]
+}
+
+function summarizeAiDecision(aiAnalysis: AiAnalysisRecord | null) {
+  if (!aiAnalysis?.rawResultJson) {
+    return { decision: null, reason: null, parseError: false }
+  }
+
+  try {
+    const parsed = JSON.parse(aiAnalysis.rawResultJson) as Record<string, unknown>
+    const decision =
+      typeof parsed.decision === 'string'
+        ? parsed.decision
+        : typeof parsed.workflowState === 'string'
+          ? parsed.workflowState
+          : null
+    const reason =
+      typeof parsed.reason === 'string'
+        ? parsed.reason
+        : typeof parsed.decisionReason === 'string'
+          ? parsed.decisionReason
+          : null
+    return { decision, reason, parseError: false }
+  } catch {
+    return { decision: null, reason: aiAnalysis.rawResultJson, parseError: true }
+  }
+}
+
+function summarizeEvidenceText(frameCaptures: ReviewFrameCapture[], pageContextCapture: ReviewFrameCapture | null) {
+  const frameText = frameCaptures
+    .map((frame) => frame.overlayText)
+    .filter((value) => value && value !== 'none')
+    .slice(0, 3)
+  const pageText =
+    pageContextCapture?.overlayText && pageContextCapture.overlayText !== 'none'
+      ? [pageContextCapture.overlayText]
+      : []
+  return [...frameText, ...pageText]
+}
+
+export default async function TasksPage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>
+}) {
+  const locale = await getCurrentLocale()
+  const copy = getDictionary(locale)
+  const common = copy.common
+  const taskCopy = copy.tasks
+  const resolvedSearchParams = (await searchParams) ?? {}
+  const presetSaved = normalizeQueryValue(resolvedSearchParams.presetSaved) === '1'
+  const presetUpdated = normalizeQueryValue(resolvedSearchParams.presetUpdated) === '1'
+  const presetName = normalizeQueryValue(resolvedSearchParams.presetName)
+  const taskHidden = normalizeQueryValue(resolvedSearchParams.taskHidden) === '1'
+  const taskName = normalizeQueryValue(resolvedSearchParams.taskName)
+  const runBlocked = normalizeQueryValue(resolvedSearchParams.runBlocked) === '1'
+  const runStarted = normalizeQueryValue(resolvedSearchParams.runStarted) === '1'
+  const blockedSessionState = normalizeQueryValue(resolvedSearchParams.sessionState)
+  const crawlSessionId = normalizeQueryValue(resolvedSearchParams.crawlSessionId)
+  const presets = listTaskPresets()
+  const sessions = listSessionProfiles()
+  const activeSession = getActiveSessionProfile()
+  const crawlSessions = listCrawlSessions(16)
+  const sourcingTasks = listSourcingTasks(12)
+  const activeRunStatuses = new Set([
+    'queued',
+    'launching_browser',
+    'awaiting_manual_capture',
+    'awaiting_manual_login',
+    'running',
+    'paused',
+  ])
+  const shouldAutoRefresh =
+    runStarted || crawlSessions.some((session) => activeRunStatuses.has(session.status))
+
+  const recentEventsByRunId = new Map(
+    crawlSessions.map((session) => [
+      session.id,
+      listCrawlSessionRecentEventsChronological(session.id, 60),
+    ]),
+  )
+  const runSignalsById = Object.fromEntries(
+    crawlSessions.map((session) => [session.id, buildRunSignals(recentEventsByRunId.get(session.id) ?? [])]),
+  )
+  const focusResolution = resolveTasksWorkbenchFocus({
+    requestedCrawlSessionId: crawlSessionId || null,
+    visibleCrawlSessions: crawlSessions,
+    visibleSourcingTasks: sourcingTasks,
+    runSignalsById,
+    nowIso: new Date().toISOString(),
+  })
+  const focusedCrawlSession =
+    crawlSessions.find((session) => session.id === focusResolution.focusedCrawlSessionId) ?? null
+  const focusedSourcingTask =
+    sourcingTasks.find((task) => task.id === focusResolution.focusedSourcingTaskId) ??
+    (focusedCrawlSession?.sourcingTaskId
+      ? sourcingTasks.find((task) => task.id === focusedCrawlSession.sourcingTaskId) ?? null
+      : null)
+  const focusedRecentEvents = focusedCrawlSession ? recentEventsByRunId.get(focusedCrawlSession.id) ?? [] : []
+  const focusedEventCounts = focusedCrawlSession ? listCrawlSessionEventCounts(focusedCrawlSession.id) : []
+  const focusedMilestones = buildRuntimeMilestones(focusedEventCounts)
+  const focusedSummary = focusedCrawlSession
+    ? buildRunStatusSummary({
+        crawlSession: focusedCrawlSession,
+        sourcingTask: focusedSourcingTask,
+        recentEvents: focusedRecentEvents,
+        eventCounts: focusedEventCounts,
+        milestones: focusedMilestones,
+      })
+    : null
+  const evidenceSelection = focusedCrawlSession ? getFocusedRunEvidenceSelection(focusedCrawlSession.id) : null
+  const evidenceAnchorDetails = evidenceSelection?.anchor
+    ? [
+        { label: 'eventType', value: evidenceSelection.anchor.eventType },
+        { label: 'createdAt', value: evidenceSelection.anchor.createdAt },
+        { label: 'platformVideoId', value: evidenceSelection.anchor.platformVideoId },
+        { label: 'candidateId', value: evidenceSelection.anchor.candidateId },
+        { label: 'snapshotId', value: evidenceSelection.anchor.snapshotId },
+      ]
+    : []
+  const currentEventDetails = getStructuredEventDetails(focusedRecentEvents.at(-1) ?? null, locale)
+  const evidenceTextSummary = evidenceSelection
+    ? summarizeEvidenceText(evidenceSelection.frameCaptures, evidenceSelection.pageContextCapture)
+    : []
+  const aiSummary = summarizeAiDecision(evidenceSelection?.aiAnalysis ?? null)
+  const continueTask = focusedSourcingTask?.status === 'collected_limit_reached' &&
+    focusedSourcingTask.approvedCount < focusedSourcingTask.approvedCountTarget
+    ? focusedSourcingTask
+    : null
+
+  return (
+    <div className="page-stack">
+      <TasksAutoRefresh enabled={shouldAutoRefresh} />
+      <section className="page-hero">
+        <div>
+          <p className="eyebrow">{taskCopy.eyebrow}</p>
+          <h1>{taskCopy.title}</h1>
+          <p className="subtle-copy">
+            {locale === 'zh-CN'
+              ? '这里现在只服务当前焦点 run。顶部状态条会固定可见，右侧证据栏只展示当前 run 的当前证据，不再用别的 run 冒充。'
+              : 'This page is now a run workbench: the sticky bar stays visible, and the evidence rail only shows evidence for the focused run.'}
+          </p>
+        </div>
+      </section>
+
+      {presetSaved || presetUpdated ? (
+        <section className="surface-card section-card" style={{ padding: '18px 24px' }}>
+          <strong>
+            {presetSaved
+              ? locale === 'zh-CN'
+                ? '预设已保存。'
+                : 'Preset saved.'
+              : locale === 'zh-CN'
+                ? '预设修改已保存。'
+                : 'Preset changes saved.'}
+          </strong>
+          <p className="subtle-copy" style={{ marginTop: 8 }}>
+            {locale === 'zh-CN'
+              ? `${presetName || '这个预设'} 已经写入数据库，并会立即出现在配置区的预设列表里。`
+              : `${presetName || 'This preset'} has been saved and is available in the controls panel immediately.`}
+          </p>
+        </section>
+      ) : null}
+
+      {taskHidden ? (
+        <section className="surface-card section-card" style={{ padding: '18px 24px' }}>
+          <strong>{locale === 'zh-CN' ? '任务已从任务页主列表中隐藏。' : 'Task hidden from the main task list.'}</strong>
+          <p className="subtle-copy" style={{ marginTop: 8 }}>
+            {locale === 'zh-CN'
+              ? `${taskName || '该业务任务'} 和它关联的采集 runs 已从任务页主列表隐藏。底层 candidate / video 数据仍然保留，不会被物理删除。`
+              : `${taskName || 'This sourcing task'} and its visible crawl runs are now hidden from the main tasks page. Candidate and video data remain stored.`}
+          </p>
+        </section>
+      ) : null}
+
+      {runBlocked ? (
+        <section className="surface-card section-card" style={{ padding: '18px 24px' }}>
+          <strong>{locale === 'zh-CN' ? '这次没有真正启动采集任务。' : 'The crawl did not actually start.'}</strong>
+          <p className="subtle-copy" style={{ marginTop: 8 }}>
+            {locale === 'zh-CN'
+              ? `当前会话状态还是“${getStatusLabel(blockedSessionState || 'checking', locale)}”，系统只触发了会话检查，没有创建新的采集任务。请先把会话刷新到“可用”，再重新点击“启动采集任务”。`
+              : `The selected session is still "${getStatusLabel(blockedSessionState || 'checking', locale)}". The app only triggered a session check and did not create a new crawl run.`}
+          </p>
+        </section>
+      ) : null}
+
+      {runStarted ? (
+        <section className="surface-card section-card" style={{ padding: '18px 24px' }}>
+          <strong>{locale === 'zh-CN' ? '采集任务已启动。' : 'Crawl started.'}</strong>
+          <p className="subtle-copy" style={{ marginTop: 8 }}>
+            {locale === 'zh-CN'
+              ? `已经创建新的采集记录${crawlSessionId ? `（ID: ${crawlSessionId}）` : ''}，本页会自动刷新，后续状态会在工作台和下方历史列表更新。`
+              : `A new crawl session${crawlSessionId ? ` (${crawlSessionId})` : ''} has been created. This page will refresh automatically while the run is active.`}
+          </p>
+        </section>
+      ) : null}
+
+      <TasksWorkbenchShell
+        stickyBar={
+          focusResolution.focusState === 'requested_run_missing' ? (
+            <div className="tasks-workbench-bar-content">
+              <div>
+                <p className="eyebrow">{locale === 'zh-CN' ? '当前焦点' : 'Current focus'}</p>
+                <strong>{locale === 'zh-CN' ? '指定 run 不存在或已隐藏' : 'Requested run missing or hidden'}</strong>
+                <p className="subtle-copy">{focusResolution.focusReason}</p>
+              </div>
+              <div className="inline-meta">
+                <span className="tag status-danger">{focusResolution.focusBadge}</span>
+                <a href="/tasks" className="secondary-button">
+                  {locale === 'zh-CN' ? '返回默认工作台' : 'Back to workbench'}
+                </a>
+              </div>
+            </div>
+          ) : focusedCrawlSession && focusedSummary ? (
+            <div className="tasks-workbench-bar-content">
+              <div>
+                <p className="eyebrow">{locale === 'zh-CN' ? '当前焦点' : 'Current focus'}</p>
+                <strong>{focusedCrawlSession.keywordText}</strong>
+                <p className="subtle-copy">
+                  crawlSessionId: {focusedCrawlSession.id}
+                  {focusedCrawlSession.sourcingTaskId ? ` · sourcingTaskId: ${focusedCrawlSession.sourcingTaskId}` : ''}
+                </p>
+                <p className="subtle-copy">{focusResolution.focusReason}</p>
+              </div>
+              <div className="inline-meta">
+                <span className="tag tag-evidence">{focusResolution.focusBadge}</span>
+                <StatusPill value={focusedCrawlSession.status} locale={locale} />
+                {focusedSourcingTask ? <StatusPill value={focusedSourcingTask.status} locale={locale} /> : null}
+                <span className={`status-pill status-${focusedSummary.healthLevel === 'ok' ? 'success' : focusedSummary.healthLevel}`}>
+                  {getHealthLabel(focusedSummary.healthLevel, locale)}
+                </span>
+                <span className="tag">{locale === 'zh-CN' ? '阶段' : 'Stage'}: {getStageLabel(focusedSummary.currentStage, locale)}</span>
+                <span className="tag">{locale === 'zh-CN' ? '当前动作' : 'Action'}: {focusedSummary.currentAction}</span>
+                {focusedSummary.waitingReason ? (
+                  <span className="tag">{locale === 'zh-CN' ? '等待原因' : 'Waiting'}: {focusedSummary.waitingReason}</span>
+                ) : null}
+                {focusedSummary.blockingReason ? (
+                  <span className="tag status-danger">{locale === 'zh-CN' ? '阻塞原因' : 'Blocking'}: {focusedSummary.blockingReason}</span>
+                ) : null}
+                <span className="tag">{taskCopy.collectedCountLabel}: {focusedCrawlSession.collectedCount}/{focusedCrawlSession.collectedCountLimit}</span>
+                <span className="tag">{locale === 'zh-CN' ? '待复核' : 'Ready'}: {focusedSourcingTask?.readyForReviewCount ?? 0}</span>
+                <span className="tag">{locale === 'zh-CN' ? '轻规则淘汰' : 'Triaged'}: {focusedSourcingTask?.triagedOutCount ?? 0}</span>
+                <span className="tag">{locale === 'zh-CN' ? '需重试' : 'Retry'}: {focusedSourcingTask?.retryNeededCount ?? 0}</span>
+              </div>
+            </div>
+          ) : (
+            <div className="tasks-workbench-bar-content">
+              <div>
+                <p className="eyebrow">{locale === 'zh-CN' ? '当前焦点' : 'Current focus'}</p>
+                <strong>{locale === 'zh-CN' ? '工作台暂无可见 run' : 'No visible run yet'}</strong>
+                <p className="subtle-copy">{focusResolution.focusReason}</p>
+              </div>
+              <div className="inline-meta">
+                <span className="tag">{focusResolution.focusBadge}</span>
+              </div>
+            </div>
+          )
+        }
+        mainPanel={
+          focusResolution.focusState === 'requested_run_missing' ? (
+            <div className="notice-card">
+              <strong>{locale === 'zh-CN' ? '指定 run 不存在或已隐藏。' : 'The requested run does not exist or has been hidden.'}</strong>
+              <p className="subtle-copy">
+                {locale === 'zh-CN'
+                  ? `URL 中指定的 crawlSessionId=${crawlSessionId} 当前没有可见记录，所以这里不会静默切换去展示别的 run。下方历史列表仍可保留，但不会冒充当前焦点。`
+                  : `The crawlSessionId=${crawlSessionId} in the URL is not available, so the workbench will not silently fall back to a different run.`}
+              </p>
+            </div>
+          ) : focusedCrawlSession && focusedSummary ? (
+            <div className="tasks-workbench-main-stack">
+              <section className="tasks-workbench-status-card">
+                <div className="section-header">
+                  <div>
+                    <h2>{locale === 'zh-CN' ? '当前运行状态' : 'Current run state'}</h2>
+                    <p className="subtle-copy">
+                      {locale === 'zh-CN'
+                        ? '这里专门回答“现在正在发生什么”。'
+                        : 'This panel is for what is happening right now.'}
+                    </p>
+                  </div>
+                </div>
+                <div className="inline-meta">
+                  <StatusPill value={focusedCrawlSession.status} locale={locale} />
+                  {focusedSourcingTask ? <StatusPill value={focusedSourcingTask.status} locale={locale} /> : null}
+                  <span className={`status-pill status-${focusedSummary.healthLevel === 'ok' ? 'success' : focusedSummary.healthLevel}`}>
+                    {getHealthLabel(focusedSummary.healthLevel, locale)}
+                  </span>
+                  {focusResolution.pausedDisposition ? (
+                    <span className="tag">
+                      {focusResolution.pausedDisposition.effectivePausedState}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="metric-grid" style={{ marginTop: 16 }}>
+                  <div className="metric-card tasks-workbench-stage-hero">
+                    <p className="eyebrow">{locale === 'zh-CN' ? '当前阶段' : 'Current stage'}</p>
+                    <strong className="tasks-workbench-stage-value">{getStageLabel(focusedSummary.currentStage, locale)}</strong>
+                    <p className="tasks-workbench-stage-action">{focusedSummary.currentAction}</p>
+                  </div>
+                  <div className="metric-card tasks-workbench-stage-hero">
+                    <p className="eyebrow">{locale === 'zh-CN' ? '等待 / 阻塞' : 'Wait / block'}</p>
+                    <strong className="tasks-workbench-stage-secondary">
+                      {focusedSummary.waitingReason ?? focusedSummary.blockingReason ?? common.none}
+                    </strong>
+                    <p className="subtle-copy">{focusResolution.focusReason}</p>
+                  </div>
+                </div>
+                {focusedCrawlSession.progressNote ? (
+                  <details style={{ marginTop: 16 }}>
+                    <summary>{locale === 'zh-CN' ? '完整 progressNote' : 'Full progressNote'}</summary>
+                    <p className="subtle-copy">{focusedCrawlSession.progressNote}</p>
+                  </details>
+                ) : null}
+                {focusedCrawlSession.lastErrorText ? (
+                  <details open style={{ marginTop: 12 }}>
+                    <summary>{taskCopy.lastError}</summary>
+                    <p className="subtle-copy">{focusedCrawlSession.lastErrorText}</p>
+                  </details>
+                ) : null}
+              </section>
+
+              <section className="tasks-workbench-stage-card">
+                <div className="section-header">
+                  <div>
+                    <h2>{locale === 'zh-CN' ? '当前视频阶段与状态' : 'Current video stage and status'}</h2>
+                    <p className="subtle-copy">
+                      {locale === 'zh-CN'
+                        ? '当前阶段、OCR、AI、candidate 状态直接可见。'
+                        : 'Current stage plus OCR, AI, and candidate state are shown directly.'}
+                    </p>
+                  </div>
+                </div>
+                <div className="tasks-workbench-stage-strip">
+                  <div className="tasks-workbench-stage-pill">
+                    <span className="eyebrow">{locale === 'zh-CN' ? '阶段' : 'Stage'}</span>
+                    <strong>{getStageLabel(focusedSummary.currentStage, locale)}</strong>
+                  </div>
+                  <div className="tasks-workbench-stage-pill">
+                    <span className="eyebrow">{locale === 'zh-CN' ? '动作' : 'Action'}</span>
+                    <strong>{focusedSummary.currentAction}</strong>
+                  </div>
+                  <div className="tasks-workbench-stage-pill">
+                    <span className="eyebrow">{locale === 'zh-CN' ? '等待原因' : 'Waiting'}</span>
+                    <strong>{focusedSummary.waitingReason ?? common.none}</strong>
+                  </div>
+                  <div className="tasks-workbench-stage-pill">
+                    <span className="eyebrow">{locale === 'zh-CN' ? '阻塞原因' : 'Blocking'}</span>
+                    <strong>{focusedSummary.blockingReason ?? common.none}</strong>
+                  </div>
+                </div>
+                <div className="inline-meta">
+                  {currentEventDetails.length > 0 ? (
+                    currentEventDetails.map((detail) => (
+                      <span className="tag tag-evidence" key={`${detail.label}:${detail.value}`}>
+                        {detail.label}: {detail.value}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="tag">{locale === 'zh-CN' ? '最新事件没有结构化 metadata' : 'Latest event has no structured metadata'}</span>
+                  )}
+                  <span className="tag tag-system">browser_attached: {focusedMilestones.browserAttached}</span>
+                  <span className="tag tag-system">entered_playback_page: {focusedMilestones.enteredPlaybackPage}</span>
+                  <span className="tag tag-system">waiting_for_video_stability: {focusedMilestones.waitingForVideoStability}</span>
+                  <span className="tag tag-system">captured_frames: {focusedMilestones.capturedFrames}</span>
+                  <span className="tag tag-system">ocr_completed: {focusedMilestones.ocrCompleted}</span>
+                  <span className="tag tag-system">analysis_completed: {focusedMilestones.analysisCompleted}</span>
+                  <span className="tag tag-system">candidate_ready_for_review: {focusedMilestones.candidateReadyForReview}</span>
+                  <span className="tag tag-system">candidate_triaged_out: {focusedMilestones.candidateTriagedOut}</span>
+                  <span className="tag tag-system">candidate_retry_needed: {focusedMilestones.candidateRetryNeeded}</span>
+                </div>
+              </section>
+
+              <section
+                className="tasks-workbench-event-stream"
+                data-testid="tasks-workbench-event-stream"
+              >
+                <div className="section-header">
+                  <div>
+                    <h2>{locale === 'zh-CN' ? '最近事件流' : 'Recent event stream'}</h2>
+                    <p className="subtle-copy">
+                      {locale === 'zh-CN'
+                        ? '时间正序显示；如果 eventData 可用，会直接显示结构化标签。'
+                        : 'Events are shown oldest first with structured labels when eventData exists.'}
+                    </p>
+                  </div>
+                </div>
+                {focusedRecentEvents.length === 0 ? (
+                  <div className="empty-state">
+                    <p>{taskCopy.noEvents}</p>
+                  </div>
+                ) : (
+                  <div className="tasks-workbench-scroll-panel">
+                    {focusedRecentEvents.map((event) => {
+                      const eventDetails = getStructuredEventDetails(event, locale)
+                      return (
+                        <div key={event.id} className="event-item">
+                          <div className="event-meta">
+                            <StatusPill value={event.eventType} locale={locale} />
+                            <span className="subtle-copy">{formatTimestamp(event.createdAt, locale)}</span>
+                          </div>
+                          <p className="subtle-copy">{event.message}</p>
+                          {eventDetails.length > 0 ? (
+                            <div className="inline-meta">
+                              {eventDetails.map((detail) => (
+                                <span className="tag" key={`${event.id}:${detail.label}:${detail.value}`}>
+                                  {detail.label}: {detail.value}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="subtle-copy">
+                              {locale === 'zh-CN'
+                                ? '无结构化 metadata'
+                                : 'No structured metadata'}
+                            </p>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
+          ) : (
+            <div className="empty-state">
+              <p>{taskCopy.emptyRuns}</p>
+            </div>
+          )
+        }
+        evidencePanel={
+          focusResolution.focusState === 'requested_run_missing' ? (
+            <div className="notice-card">
+              <strong>{locale === 'zh-CN' ? '这里不会展示别的 run 的证据。' : 'Evidence from another run will not be shown here.'}</strong>
+              <p className="subtle-copy">
+                {locale === 'zh-CN'
+                  ? '当前 URL 指向的 run 缺失或已隐藏，所以证据栏保持空态，不会串到其他 run。'
+                  : 'The requested run is missing or hidden, so the evidence rail stays empty instead of crossing into another run.'}
+              </p>
+            </div>
+          ) : evidenceSelection ? (
+            <div className="tasks-workbench-evidence-stack">
+              <div className="section-header">
+                <div>
+                  <h2>{locale === 'zh-CN' ? '当前证据' : 'Current evidence'}</h2>
+                  <p className="subtle-copy">{evidenceSelection.selectionReason}</p>
+                </div>
+                <span className={`status-pill status-${evidenceSelection.status === 'ready' ? 'success' : evidenceSelection.status === 'no_data' ? 'info' : 'warning'}`}>
+                  {getEvidenceStatusLabel(evidenceSelection.status, locale)}
+                </span>
+              </div>
+
+              <div className="tasks-workbench-evidence-anchor">
+                <p className="eyebrow">{locale === 'zh-CN' ? '为什么选中它' : 'Why this evidence was selected'}</p>
+                {evidenceAnchorDetails.length > 0 ? (
+                  <div className="inline-meta">
+                    {evidenceAnchorDetails.map((detail) => (
+                      <span className="tag tag-evidence" key={`${detail.label}:${detail.value}`}>
+                        {detail.label}: {detail.value}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="subtle-copy">{locale === 'zh-CN' ? '暂无当前视频证据。' : 'No current video evidence.'}</p>
+                )}
+              </div>
+
+              <div className="tasks-workbench-scroll-panel">
+                {evidenceSelection.anchor ? (
+                  <>
+                    <section className="tasks-workbench-evidence-card">
+                      <div className="section-header">
+                        <div>
+                          <h3>{locale === 'zh-CN' ? '当前视频证据包' : 'Current evidence bundle'}</h3>
+                          <p className="subtle-copy">
+                            {locale === 'zh-CN'
+                              ? '同一视频的截图、OCR、AI、candidate 状态收成一组，方便连续盯盘。'
+                              : 'Screenshot, OCR, AI, and candidate state are grouped for the same video.'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <section className="tasks-workbench-evidence-section">
+                        <p className="eyebrow">{locale === 'zh-CN' ? 'Candidate 状态' : 'Candidate state'}</p>
+                        <div className="tasks-workbench-info-grid">
+                          <div className="tasks-workbench-info-card">
+                            <span className="eyebrow">workflowState</span>
+                            <strong>{evidenceSelection.candidate?.workflowState ?? common.none}</strong>
+                          </div>
+                          <div className="tasks-workbench-info-card">
+                            <span className="eyebrow">{locale === 'zh-CN' ? '状态原因' : 'State reason'}</span>
+                            <strong>{evidenceSelection.candidate?.stateReason ?? common.none}</strong>
+                          </div>
+                          <div className="tasks-workbench-info-card">
+                            <span className="eyebrow">{locale === 'zh-CN' ? '失败原因' : 'Failure reason'}</span>
+                            <strong>{evidenceSelection.aiAnalysis?.failureReason ?? common.none}</strong>
+                          </div>
+                        </div>
+                      </section>
+
+                      <section className="tasks-workbench-evidence-section">
+                        <p className="eyebrow">{locale === 'zh-CN' ? '截图' : 'Screenshots'}</p>
+                        <p className="subtle-copy">
+                          {locale === 'zh-CN'
+                            ? '图片统一通过 /api/frame-captures?path=... 渲染。'
+                            : 'Images are rendered through /api/frame-captures?path=...'}
+                        </p>
+                        {evidenceSelection.frameCaptures.length === 0 && !evidenceSelection.pageContextCapture ? (
+                          <p className="subtle-copy">{locale === 'zh-CN' ? '暂无截图记录。' : 'No screenshot rows yet.'}</p>
+                        ) : (
+                          <div className="tasks-workbench-image-grid">
+                            {evidenceSelection.frameCaptures.map((frame) => (
+                              <div key={`${frame.frameIndex}-${frame.requestedSecond}`} className="tasks-workbench-image-card">
+                                <p className="subtle-copy">
+                                  frame_{frame.frameIndex + 1} · t={frame.requestedSecond}s · {frame.captureStatus}
+                                </p>
+                                {frame.imagePath ? (
+                                  <Image
+                                    src={buildFrameCaptureImageUrl(frame.imagePath)}
+                                    alt={`frame ${frame.frameIndex + 1}`}
+                                    width={220}
+                                    height={392}
+                                    unoptimized
+                                    className="tasks-workbench-image"
+                                  />
+                                ) : (
+                                  <div className="empty-state" style={{ padding: 12 }}>
+                                    <p>{locale === 'zh-CN' ? '截图文件缺失/不可读取' : 'Screenshot file missing or unreadable'}</p>
+                                  </div>
+                                )}
+                                {frame.imagePath ? (
+                                  <p className="subtle-copy">{buildFrameCaptureImageUrl(frame.imagePath)}</p>
+                                ) : null}
+                              </div>
+                            ))}
+                            {evidenceSelection.pageContextCapture ? (
+                              <div className="tasks-workbench-image-card">
+                                <p className="subtle-copy">
+                                  page_context · {evidenceSelection.pageContextCapture.captureStatus}
+                                </p>
+                                {evidenceSelection.pageContextCapture.imagePath ? (
+                                  <>
+                                    <Image
+                                      src={buildFrameCaptureImageUrl(evidenceSelection.pageContextCapture.imagePath)}
+                                      alt="page context"
+                                      width={220}
+                                      height={310}
+                                      unoptimized
+                                      className="tasks-workbench-image"
+                                    />
+                                    <p className="subtle-copy">
+                                      {buildFrameCaptureImageUrl(evidenceSelection.pageContextCapture.imagePath)}
+                                    </p>
+                                  </>
+                                ) : (
+                                  <div className="empty-state" style={{ padding: 12 }}>
+                                    <p>{locale === 'zh-CN' ? '截图文件缺失/不可读取' : 'Screenshot file missing or unreadable'}</p>
+                                  </div>
+                                )}
+                              </div>
+                            ) : null}
+                          </div>
+                        )}
+                      </section>
+
+                      <section className="tasks-workbench-evidence-section">
+                        <p className="eyebrow">{locale === 'zh-CN' ? 'OCR 摘要' : 'OCR summary'}</p>
+                        <div className="tasks-workbench-ocr-block">
+                          {evidenceTextSummary.length > 0 ? (
+                            evidenceTextSummary.map((line) => (
+                              <p key={line} className="subtle-copy">{line}</p>
+                            ))
+                          ) : (
+                            <p className="subtle-copy">{locale === 'zh-CN' ? '没有可见 OCR 文本。' : 'No OCR text is available.'}</p>
+                          )}
+                        </div>
+                      </section>
+
+                      <section className="tasks-workbench-evidence-section">
+                        <p className="eyebrow">{locale === 'zh-CN' ? 'AI 摘要' : 'AI summary'}</p>
+                        <div className="tasks-workbench-info-grid">
+                          <div className="tasks-workbench-info-card">
+                            <span className="eyebrow">provider</span>
+                            <strong>{evidenceSelection.aiAnalysis?.providerLabel ?? evidenceSelection.aiAnalysis?.providerMode ?? common.none}</strong>
+                          </div>
+                          <div className="tasks-workbench-info-card">
+                            <span className="eyebrow">analysisStatus</span>
+                            <strong>{evidenceSelection.aiAnalysis?.analysisStatus ?? common.none}</strong>
+                          </div>
+                          <div className="tasks-workbench-info-card">
+                            <span className="eyebrow">decision</span>
+                            <strong>{aiSummary.decision ?? common.none}</strong>
+                          </div>
+                        </div>
+                        <p className="subtle-copy">{aiSummary.reason ?? evidenceSelection.aiAnalysis?.failureReason ?? (locale === 'zh-CN' ? '暂无 AI 原因摘要。' : 'No AI reason summary.')}</p>
+                        {evidenceSelection.aiAnalysis?.rawResultJson ? (
+                          <details className="tasks-workbench-details">
+                            <summary>{locale === 'zh-CN' ? '展开原始 JSON' : 'Expand raw JSON'}</summary>
+                            {aiSummary.parseError ? (
+                              <p className="subtle-copy">
+                                {locale === 'zh-CN' ? 'JSON 解析失败，以下显示原始文本。' : 'JSON parsing failed; showing raw text.'}
+                              </p>
+                            ) : null}
+                            <pre className="tasks-workbench-json">{evidenceSelection.aiAnalysis.rawResultJson}</pre>
+                          </details>
+                        ) : null}
+                      </section>
+                    </section>
+                  </>
+                ) : (
+                  <div className="empty-state">
+                    <p>{locale === 'zh-CN' ? '暂无当前视频证据。' : 'No current video evidence.'}</p>
+                    <p className="subtle-copy">{evidenceSelection.selectionReason}</p>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="empty-state">
+              <p>{locale === 'zh-CN' ? '暂无当前证据。' : 'No current evidence.'}</p>
+            </div>
+          )
+        }
+        controlsPanel={
+          <div className="tasks-workbench-controls-stack">
+            <div className="section-header">
+              <div>
+                <h2>{locale === 'zh-CN' ? '开始前配置与任务操作' : 'Pre-run setup and task actions'}</h2>
+                <p className="subtle-copy">
+                  {locale === 'zh-CN'
+                    ? '配置区默认折叠，但入口不能丢。'
+                    : 'This panel stays collapsed by default, but the entry points remain available.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="action-row">
+              <a href="#tasks-start-form" className="secondary-button">
+                {taskCopy.buttons.start}
+              </a>
+              <a href="#tasks-manual-form" className="secondary-button">
+                {taskCopy.buttons.open}
+              </a>
+              {continueTask ? (
+                <form action={continueSourcingTaskAction} className="action-row">
+                  <input type="hidden" name="sourcingTaskId" value={continueTask.id} />
+                  <button type="submit" className="secondary-button">
+                    {taskCopy.continueTask}
+                  </button>
+                </form>
+              ) : null}
+              {focusedSourcingTask ? (
+                <details className="task-card-confirm" style={{ marginTop: 0 }}>
+                  <summary>{locale === 'zh-CN' ? '隐藏任务' : 'Hide task'}</summary>
+                  <form action={hideSourcingTaskAction} className="action-row" style={{ marginTop: 10 }}>
+                    <input type="hidden" name="sourcingTaskId" value={focusedSourcingTask.id} />
+                    <input type="hidden" name="taskName" value={focusedSourcingTask.name} />
+                    <button type="submit" className="secondary-button">
+                      {locale === 'zh-CN' ? '确认隐藏此任务' : 'Confirm hide'}
+                    </button>
+                  </form>
+                </details>
+              ) : null}
+            </div>
+
+            <details className="tasks-workbench-details">
+              <summary>{locale === 'zh-CN' ? '展开完整配置区' : 'Expand full controls'}</summary>
+              <div className="tasks-workbench-details-body">
+                <section id="tasks-start-form" className="tasks-workbench-subsection">
+                  <div className="section-header">
+                    <div>
+                      <h3>{taskCopy.startTitle}</h3>
+                      <p className="subtle-copy">{taskCopy.startDescription}</p>
+                    </div>
+                  </div>
+                  {activeSession ? (
+                    <div className="empty-state" style={{ alignItems: 'flex-start', marginBottom: 20 }}>
+                      <p>
+                        {common.session}: <strong>{localizeSessionName(activeSession.name, locale)}</strong> · {getStatusLabel(activeSession.loginState, locale)}
+                      </p>
+                      <p className="subtle-copy">{getSessionStateHint(locale, activeSession.loginState)}</p>
+                      {activeSession.loginState !== 'ready' ? (
+                        <form action={refreshSessionLoginStateAction} className="action-row">
+                          <input type="hidden" name="sessionId" value={activeSession.id} />
+                          <input type="hidden" name="keywordText" value="" />
+                          <button type="submit" className="secondary-button">
+                            {taskCopy.sessionExpiredCallToAction}
+                          </button>
+                        </form>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <form action={startCrawlSessionAction} className="form-grid">
+                    <div className="form-grid compact-two">
+                      <div className="field">
+                        <label htmlFor="sessionId">{taskCopy.fields.sessionId}</label>
+                        <select id="sessionId" name="sessionId" defaultValue={activeSession?.id ?? ''}>
+                          <option value="">{taskCopy.options.selectSession}</option>
+                          {sessions.map((session) => (
+                            <option key={session.id} value={session.id}>
+                              {localizeSessionName(session.name, locale)} · {getBrowserEngineLabel(session.browserEngine)} [{getStatusLabel(session.loginState, locale)}] {session.isActive ? `(${taskCopy.options.active})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label htmlFor="presetId">{taskCopy.fields.presetId}</label>
+                        <select id="presetId" name="presetId" defaultValue={presets[0]?.id ?? ''}>
+                          <option value="">{taskCopy.options.noPreset}</option>
+                          {presets.map((preset) => (
+                            <option key={preset.id} value={preset.id}>
+                              {preset.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="keywordText">{taskCopy.fields.keywordText}</label>
+                      <input id="keywordText" name="keywordText" placeholder={taskCopy.placeholders.keyword} />
+                    </div>
+                    <div className="action-row">
+                      <button type="submit" className="primary-button">
+                        {taskCopy.buttons.start}
+                      </button>
+                    </div>
+                  </form>
+                </section>
+
+                <section id="tasks-manual-form" className="tasks-workbench-subsection">
+                  <div className="section-header">
+                    <div>
+                      <h3>{taskCopy.manualTitle}</h3>
+                      <p className="subtle-copy">{taskCopy.manualDescription}</p>
+                    </div>
+                  </div>
+                  <form action={launchSessionBrowserAction} className="form-grid">
+                    <div className="form-grid compact-two">
+                      <div className="field">
+                        <label htmlFor="launchSessionId">{taskCopy.fields.sessionId}</label>
+                        <select id="launchSessionId" name="sessionId" defaultValue={activeSession?.id ?? ''}>
+                          <option value="">{taskCopy.options.selectSession}</option>
+                          {sessions.map((session) => (
+                            <option key={session.id} value={session.id}>
+                              {localizeSessionName(session.name, locale)} · {getBrowserEngineLabel(session.browserEngine)} [{getStatusLabel(session.loginState, locale)}]
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label htmlFor="launchKeywordText">{taskCopy.fields.launchKeywordText}</label>
+                        <input id="launchKeywordText" name="keywordText" placeholder={taskCopy.placeholders.keyword} />
+                      </div>
+                    </div>
+                    <div className="action-row">
+                      <button type="submit" className="secondary-button">
+                        {taskCopy.buttons.open}
+                      </button>
+                    </div>
+                  </form>
+                </section>
+
+                <section className="tasks-workbench-subsection">
+                  <div className="section-header">
+                    <div>
+                      <h3>{taskCopy.createTitle}</h3>
+                      <p className="subtle-copy">{taskCopy.createDescription}</p>
+                    </div>
+                  </div>
+                  <form action={createTaskPresetAction} className="form-grid">
+                    <div className="field">
+                      <label htmlFor="name">{taskCopy.fields.name}</label>
+                      <input id="name" name="name" placeholder={taskCopy.placeholders.presetName} required />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="presetKeywordText">{taskCopy.fields.defaultKeyword}</label>
+                      <input id="presetKeywordText" name="keywordText" placeholder={taskCopy.placeholders.keyword} />
+                    </div>
+                    <div className="form-grid compact-two">
+                      <div className="field">
+                        <label htmlFor="approvedCountTarget">{taskCopy.fields.approvedCountTarget}</label>
+                        <input id="approvedCountTarget" name="approvedCountTarget" defaultValue="20" inputMode="numeric" />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="collectedCountLimit">{taskCopy.fields.collectedCountLimit}</label>
+                        <input id="collectedCountLimit" name="collectedCountLimit" defaultValue="100" inputMode="numeric" />
+                      </div>
+                    </div>
+                    <div className="form-grid compact-two">
+                      <div className="field">
+                        <label htmlFor="maxDurationSeconds">{taskCopy.fields.maxDurationSeconds}</label>
+                        <input id="maxDurationSeconds" name="maxDurationSeconds" defaultValue="25" inputMode="numeric" />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="frameTimestamps">{taskCopy.fields.frameTimestamps}</label>
+                        <input id="frameTimestamps" name="frameTimestamps" defaultValue="1,3,8" />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="commentsLimit">{taskCopy.fields.commentsLimit}</label>
+                        <input id="commentsLimit" name="commentsLimit" defaultValue="3" inputMode="numeric" />
+                      </div>
+                    </div>
+                    <div className="form-grid compact-two">
+                      <div className="field">
+                        <label htmlFor="aiProviderMode">{taskCopy.fields.aiProviderMode}</label>
+                        <select id="aiProviderMode" name="aiProviderMode" defaultValue="off">
+                          <option value="off">{taskCopy.options.aiOff}</option>
+                          <option value="local">{taskCopy.options.aiLocal}</option>
+                          <option value="cloud">{taskCopy.options.aiCloud}</option>
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label htmlFor="captureComments">{taskCopy.fields.captureComments}</label>
+                        <input id="captureComments" name="captureComments" type="checkbox" defaultChecked />
+                      </div>
+                    </div>
+                    <div className="action-row">
+                      <button type="submit" className="primary-button">
+                        {taskCopy.buttons.savePreset}
+                      </button>
+                    </div>
+                  </form>
+                </section>
+
+                <section className="tasks-workbench-subsection">
+                  <div className="section-header">
+                    <div>
+                      <h3>{locale === 'zh-CN' ? '已有预设' : 'Existing presets'}</h3>
+                      <p className="subtle-copy">
+                        {locale === 'zh-CN'
+                          ? '可直接修改目标通过数、采集上限、时长、截帧时间点和 AI 模式，也可以隐藏旧预设。'
+                          : 'Edit preset values or hide old presets.'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="stack-list">
+                    {presets.length === 0 ? (
+                      <div className="empty-state">
+                        <p>{locale === 'zh-CN' ? '还没有可编辑的预设。' : 'No presets available yet.'}</p>
+                      </div>
+                    ) : (
+                      presets.map((preset) => (
+                        <article key={preset.id} className="stack-item">
+                          <form action={updateTaskPresetAction} className="form-grid">
+                            <input type="hidden" name="presetId" value={preset.id} />
+                            <div className="field">
+                              <label htmlFor={`preset-name-${preset.id}`}>{taskCopy.fields.name}</label>
+                              <input id={`preset-name-${preset.id}`} name="name" defaultValue={preset.name} required />
+                            </div>
+                            <div className="field">
+                              <label htmlFor={`preset-keyword-${preset.id}`}>{taskCopy.fields.defaultKeyword}</label>
+                              <input id={`preset-keyword-${preset.id}`} name="keywordText" defaultValue={preset.keywordText} />
+                            </div>
+                            <div className="form-grid compact-two">
+                              <div className="field">
+                                <label htmlFor={`preset-approved-${preset.id}`}>{taskCopy.fields.approvedCountTarget}</label>
+                                <input id={`preset-approved-${preset.id}`} name="approvedCountTarget" defaultValue={preset.approvedCountTarget} inputMode="numeric" />
+                              </div>
+                              <div className="field">
+                                <label htmlFor={`preset-collected-${preset.id}`}>{taskCopy.fields.collectedCountLimit}</label>
+                                <input id={`preset-collected-${preset.id}`} name="collectedCountLimit" defaultValue={preset.collectedCountLimit} inputMode="numeric" />
+                              </div>
+                            </div>
+                            <div className="form-grid compact-two">
+                              <div className="field">
+                                <label htmlFor={`preset-duration-${preset.id}`}>{taskCopy.fields.maxDurationSeconds}</label>
+                                <input id={`preset-duration-${preset.id}`} name="maxDurationSeconds" defaultValue={preset.maxDurationSeconds} inputMode="numeric" />
+                              </div>
+                              <div className="field">
+                                <label htmlFor={`preset-frames-${preset.id}`}>{taskCopy.fields.frameTimestamps}</label>
+                                <input id={`preset-frames-${preset.id}`} name="frameTimestamps" defaultValue={preset.frameTimestamps.join(',')} />
+                              </div>
+                            </div>
+                            <div className="form-grid compact-two">
+                              <div className="field">
+                                <label htmlFor={`preset-comments-${preset.id}`}>{taskCopy.fields.commentsLimit}</label>
+                                <input id={`preset-comments-${preset.id}`} name="commentsLimit" defaultValue={preset.commentsLimit} inputMode="numeric" />
+                              </div>
+                              <div className="field">
+                                <label htmlFor={`preset-ai-${preset.id}`}>{taskCopy.fields.aiProviderMode}</label>
+                                <select id={`preset-ai-${preset.id}`} name="aiProviderMode" defaultValue={preset.aiProviderMode}>
+                                  <option value="off">{taskCopy.options.aiOff}</option>
+                                  <option value="local">{taskCopy.options.aiLocal}</option>
+                                  <option value="cloud">{taskCopy.options.aiCloud}</option>
+                                </select>
+                              </div>
+                            </div>
+                            <div className="field">
+                              <label htmlFor={`preset-capture-comments-${preset.id}`}>{taskCopy.fields.captureComments}</label>
+                              <input id={`preset-capture-comments-${preset.id}`} name="captureComments" type="checkbox" defaultChecked={preset.captureComments} />
+                            </div>
+                            <div className="action-row">
+                              <button type="submit" className="secondary-button">
+                                {locale === 'zh-CN' ? '保存预设修改' : 'Save preset changes'}
+                              </button>
+                            </div>
+                          </form>
+                          <form action={hideTaskPresetAction} className="action-row" style={{ marginTop: 8 }}>
+                            <input type="hidden" name="presetId" value={preset.id} />
+                            <button type="submit" className="secondary-button">
+                              {locale === 'zh-CN' ? '删除并隐藏此预设' : 'Hide this preset'}
+                            </button>
+                          </form>
+                        </article>
+                      ))
+                    )}
+                  </div>
+                </section>
+              </div>
+            </details>
+          </div>
+        }
+        runListPanel={
+          <div className="tasks-workbench-lists">
+            <section className="tasks-workbench-subsection">
+              <div className="section-header">
+                <div>
+                  <h2>{taskCopy.recentTitle}</h2>
+                  <p className="subtle-copy">
+                    {locale === 'zh-CN'
+                      ? '历史 run 可以保留，但会明确标注哪些不是当前焦点。'
+                      : 'Historical runs remain visible, but anything not focused is marked as history.'}
+                  </p>
+                </div>
+              </div>
+              <div className="tasks-workbench-scroll-panel">
+                {crawlSessions.length === 0 ? (
+                  <div className="empty-state">
+                    <p>{taskCopy.emptyRuns}</p>
+                  </div>
+                ) : (
+                  crawlSessions.map((crawlSession) => {
+                    const isFocused = focusedCrawlSession?.id === crawlSession.id
+                    const pausedDisposition =
+                      crawlSession.status === 'paused'
+                        ? classifyPausedRunState({
+                            crawlSession,
+                            sourcingTask: crawlSession.sourcingTaskId
+                              ? sourcingTasks.find((task) => task.id === crawlSession.sourcingTaskId) ?? null
+                              : null,
+                            isHidden: false,
+                            nowIso: new Date().toISOString(),
+                            ...runSignalsById[crawlSession.id],
+                          })
+                        : null
+
+                    return (
+                      <article key={crawlSession.id} className="stack-item">
+                        <div className="section-header">
+                          <div>
+                            <strong>{crawlSession.keywordText}</strong>
+                            <p className="subtle-copy">
+                              crawlSessionId: {crawlSession.id}
+                              {crawlSession.sourcingTaskId ? ` · sourcingTaskId: ${crawlSession.sourcingTaskId}` : ''}
+                            </p>
+                          </div>
+                          <StatusPill value={crawlSession.status} locale={locale} />
+                        </div>
+                        <p className="subtle-copy">{crawlSession.progressNote ?? taskCopy.noProgress}</p>
+                        <div className="inline-meta">
+                          {isFocused ? (
+                            <span className="tag tag-evidence">{locale === 'zh-CN' ? '当前焦点' : 'Current focus'}</span>
+                          ) : (
+                            <span className="tag">{locale === 'zh-CN' ? '历史项，非当前焦点' : 'History item, not current focus'}</span>
+                          )}
+                          <span className="tag">{taskCopy.collectedCountLabel}: {crawlSession.collectedCount}</span>
+                          <span className="tag">{taskCopy.approvedCountLabel}: {crawlSession.approvedCount}</span>
+                          <span className="tag">{locale === 'zh-CN' ? '创建时间' : 'Created'}: {formatTimestamp(crawlSession.createdAt, locale)}</span>
+                          {pausedDisposition ? (
+                            <span className="tag">
+                              {pausedDisposition.effectivePausedState}
+                            </span>
+                          ) : null}
+                        </div>
+                      </article>
+                    )
+                  })
+                )}
+              </div>
+            </section>
+
+            <section className="tasks-workbench-subsection">
+              <div className="section-header">
+                <div>
+                  <h2>{taskCopy.sourcingTasksTitle}</h2>
+                  <p className="subtle-copy">{taskCopy.sourcingTasksDescription}</p>
+                </div>
+              </div>
+              <div className="tasks-workbench-scroll-panel">
+                {sourcingTasks.length === 0 ? (
+                  <div className="empty-state">
+                    <p>{taskCopy.noSourcingTasks}</p>
+                  </div>
+                ) : (
+                  sourcingTasks.map((task) => (
+                    <article key={task.id} className="stack-item task-card">
+                      <div className="section-header">
+                        <div>
+                          <strong>{task.name}</strong>
+                          <p className="subtle-copy">
+                            {common.session}: {task.sessionProfileName ?? taskCopy.unknownSession} · {common.preset}: {task.presetName ?? taskCopy.nonePreset}
+                          </p>
+                        </div>
+                        <StatusPill value={task.status} locale={locale} />
+                      </div>
+                      <p className="subtle-copy">{task.progressNote ?? taskCopy.noProgress}</p>
+                      <div className="inline-meta task-card-metrics">
+                        <span className="tag">{common.keyword}: {task.keywordText}</span>
+                        <span className="tag">{taskCopy.approvedCountLabel}: {task.approvedCount}/{task.approvedCountTarget}</span>
+                        <span className="tag">{taskCopy.collectedCountLabel}: {task.collectedCount}/{task.collectedCountLimit}</span>
+                        <span className="tag">{locale === 'zh-CN' ? '待处理' : 'Queued'}: {task.queuedCount}</span>
+                        <span className="tag">{locale === 'zh-CN' ? '待复核' : 'Review'}: {task.readyForReviewCount}</span>
+                        <span className="tag">{locale === 'zh-CN' ? '轻规则淘汰' : 'Triaged out'}: {task.triagedOutCount}</span>
+                        <span className="tag">{locale === 'zh-CN' ? '需重试' : 'Retry needed'}: {task.retryNeededCount}</span>
+                      </div>
+                      <div className="task-card-actions">
+                        <div className="task-card-actions-primary">
+                          {task.status === 'collected_limit_reached' && task.approvedCount < task.approvedCountTarget ? (
+                            <form action={continueSourcingTaskAction} className="action-row">
+                              <input type="hidden" name="sourcingTaskId" value={task.id} />
+                              <button type="submit" className="secondary-button task-card-button">
+                                {taskCopy.continueTask}
+                              </button>
+                            </form>
+                          ) : (
+                            <p className="subtle-copy task-card-action-hint">
+                              {task.status === 'completed' || task.status === 'approval_target_reached'
+                                ? locale === 'zh-CN'
+                                  ? '这个业务任务已经完成，保留在这里方便回看统计。'
+                                  : 'This sourcing task is completed and kept here for reference.'
+                                : locale === 'zh-CN'
+                                  ? '当前没有需要立即执行的补刷动作。'
+                                  : 'No immediate continuation action is needed right now.'}
+                            </p>
+                          )}
+                        </div>
+                        <div className="task-card-actions-secondary">
+                          <details className="task-card-confirm">
+                            <summary>{locale === 'zh-CN' ? '删除/隐藏此任务' : 'Hide this task'}</summary>
+                            <p className="subtle-copy">
+                              {locale === 'zh-CN'
+                                ? '这会把该 sourcing task 以及它关联的 crawl runs 从任务页主列表隐藏，但不会物理删除底层 candidate / video 数据。'
+                                : 'This hides the sourcing task and its crawl runs from the main task list, while preserving candidate and video data.'}
+                            </p>
+                            <form action={hideSourcingTaskAction} className="action-row">
+                              <input type="hidden" name="sourcingTaskId" value={task.id} />
+                              <input type="hidden" name="taskName" value={task.name} />
+                              <button type="submit" className="secondary-button task-card-button">
+                                {locale === 'zh-CN' ? '确认隐藏此任务' : 'Confirm hide'}
+                              </button>
+                            </form>
+                          </details>
+                        </div>
+                      </div>
+                    </article>
+                  ))
+                )}
+              </div>
+            </section>
+          </div>
+        }
+      />
+    </div>
+  )
+}

@@ -1,0 +1,44 @@
+node_modules/
+.next/
+out/
+coverage/
+.data/
+.logs/
+.playwright-mcp/
+.tmp-localappdata/
+outputs/
+playwright-report/
+test-results/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Env
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+logs/
+
+# Build outputs
+dist/
+build/
+*.tsbuildinfo
+
+# Local validation artifacts
+.last-crawl-id.txt
+.tmp_*.txt
+/*.png
+
+# Python
+__pycache__/
+.pytest_cache/
+.venv/
+venv/
+
+# IDE
+.vscode/
+.idea/
