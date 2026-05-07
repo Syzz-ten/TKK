@@ -1,17 +1,37 @@
-import { afterEach, describe, it, mock } from 'node:test'
+import { afterEach, beforeEach, describe, it, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 import { buildAiAnalysisPayload, probeAiProvider, runAiAnalysis } from '@/lib/ai/provider'
+import { resetDbForTests } from '@/lib/db'
 
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAAWSURBVBhXY/j///9/BgYGEGYAsf8DAFa7Cfdf9HzVAAAAAElFTkSuQmCC'
 
 const tempDirs: string[] = []
+let previousCwd: string | null = null
+let tempCwd: string | null = null
+
+beforeEach(() => {
+  previousCwd = process.cwd()
+  tempCwd = mkdtempSync(join(tmpdir(), 'tkcclto-ai-provider-cwd-'))
+  process.chdir(tempCwd)
+  resetDbForTests()
+})
 
 afterEach(async () => {
+  resetDbForTests()
+  if (previousCwd) {
+    process.chdir(previousCwd)
+  }
+  if (tempCwd) {
+    await rm(tempCwd, { recursive: true, force: true })
+  }
+  previousCwd = null
+  tempCwd = null
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 

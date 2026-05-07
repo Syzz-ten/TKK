@@ -1,7 +1,33 @@
-import { describe, it } from 'node:test'
+import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
+import { resetDbForTests } from '@/lib/db'
 import { getProviderReadiness } from '@/lib/runtime-readiness'
+
+let previousCwd: string | null = null
+let tempCwd: string | null = null
+
+beforeEach(() => {
+  previousCwd = process.cwd()
+  tempCwd = mkdtempSync(join(tmpdir(), 'tkcclto-readiness-test-'))
+  process.chdir(tempCwd)
+  resetDbForTests()
+})
+
+afterEach(() => {
+  resetDbForTests()
+  if (previousCwd) {
+    process.chdir(previousCwd)
+  }
+  if (tempCwd) {
+    rmSync(tempCwd, { recursive: true, force: true })
+  }
+  previousCwd = null
+  tempCwd = null
+})
 
 describe('getProviderReadiness', () => {
   it('reports an unconfigured local provider clearly', () => {

@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
+import { resetDbForTests } from '../src/lib/db'
 import {
   getOcrLanguageCandidates,
   getOcrPsmCandidates,
@@ -8,6 +12,22 @@ import {
   normalizeOcrText,
   pickBestOcrCandidate,
 } from '../src/lib/ocr/local-ocr'
+import { updateRuntimeSettings } from '../src/lib/runtime-settings'
+
+function withTempRuntimeSettings(fn: () => void) {
+  const previousCwd = process.cwd()
+  const tempDirectory = mkdtempSync(join(tmpdir(), 'tkcclto-local-ocr-test-'))
+
+  try {
+    process.chdir(tempDirectory)
+    resetDbForTests()
+    fn()
+  } finally {
+    resetDbForTests()
+    process.chdir(previousCwd)
+    rmSync(tempDirectory, { recursive: true, force: true })
+  }
+}
 
 test('normalizeOcrText collapses whitespace and line breaks', () => {
   assert.equal(normalizeOcrText('How I was\n\nfeeling at 6 weeks pregnant  '), 'How I was feeling at 6 weeks pregnant')
@@ -39,12 +59,11 @@ test('pickBestOcrCandidate prefers the richer OCR candidate', () => {
 })
 
 test('getOcrLanguageCandidates expands the configured language with sensible fallbacks', () => {
-  const previousValue = process.env.TKCCLTO_OCR_LANG
-  process.env.TKCCLTO_OCR_LANG = 'chi_sim'
+  withTempRuntimeSettings(() => {
+    updateRuntimeSettings({ ocr_language: 'chi_sim' })
 
-  assert.deepEqual(getOcrLanguageCandidates(), ['chi_sim', 'chi_sim+eng', 'eng'])
-
-  process.env.TKCCLTO_OCR_LANG = previousValue
+    assert.deepEqual(getOcrLanguageCandidates(), ['chi_sim', 'chi_sim+eng', 'eng'])
+  })
 })
 
 test('getOcrPsmCandidates uses denser layouts for page context captures', () => {
@@ -53,10 +72,9 @@ test('getOcrPsmCandidates uses denser layouts for page context captures', () => 
 })
 
 test('getTesseractCommand prefers configured executable path', () => {
-  const previousValue = process.env.TKCCLTO_TESSERACT_PATH
-  process.env.TKCCLTO_TESSERACT_PATH = 'C:/Tools/Tesseract/tesseract.exe'
+  withTempRuntimeSettings(() => {
+    updateRuntimeSettings({ ocr_command: 'C:/Tools/Tesseract/tesseract.exe' })
 
-  assert.equal(getTesseractCommand(), 'C:/Tools/Tesseract/tesseract.exe')
-
-  process.env.TKCCLTO_TESSERACT_PATH = previousValue
+    assert.equal(getTesseractCommand(), 'C:/Tools/Tesseract/tesseract.exe')
+  })
 })
