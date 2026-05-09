@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 
 import { buildAiAnalysisPayload, probeAiProvider, runAiAnalysis } from '@/lib/ai/provider'
 import { resetDbForTests } from '@/lib/db'
+import { updateRuntimeSettings } from '@/lib/runtime-settings'
 
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAAWSURBVBhXY/j///9/BgYGEGYAsf8DAFa7Cfdf9HzVAAAAAElFTkSuQmCC'
@@ -629,7 +630,63 @@ describe('probeAiProvider', () => {
   })
 })
 
+describe('server-side runtime settings api keys', () => {
+  it('still reads a persisted api key from server-side runtime settings', async () => {
+    const previousEndpoint = process.env.TKCCLTO_LOCAL_AI_ENDPOINT
+    const previousKey = process.env.TKCCLTO_LOCAL_AI_API_KEY
+    const previousModel = process.env.TKCCLTO_LOCAL_AI_MODEL
+    process.env.TKCCLTO_LOCAL_AI_ENDPOINT = ''
+    process.env.TKCCLTO_LOCAL_AI_API_KEY = ''
+    process.env.TKCCLTO_LOCAL_AI_MODEL = ''
 
+    updateRuntimeSettings({
+      local_ai_endpoint: 'http://localhost:9999/v1',
+      local_ai_model: 'text-model',
+      local_ai_api_key: 'persisted-local-key',
+    })
 
+    const originalFetch = global.fetch
+    global.fetch = mock.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string> | undefined
+      assert.equal(headers?.authorization, 'Bearer persisted-local-key')
 
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content:
+                  '{"isRealPerson":true,"isRealisticStyle":true,"sceneSummary":"single person indoors","visibleActions":["talking to camera"],"containsProduct":false,"containsBaby":false,"containsTextOverlay":false,"isAiGenerated":false,"matchedTerms":[],"evidenceSources":["caption"]}',
+              },
+            },
+          ],
+        }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        },
+      )
+    }) as typeof fetch
 
+    const result = await runAiAnalysis({
+      mode: 'local',
+      video: {
+        platformVideoId: '123',
+        url: 'https://www.tiktok.com/@demo/video/123',
+        authorHandle: 'demo',
+        caption: 'persisted key check',
+        durationSeconds: 12,
+        publishTimestamp: null,
+      },
+      frames: [],
+    })
+
+    global.fetch = originalFetch
+    process.env.TKCCLTO_LOCAL_AI_ENDPOINT = previousEndpoint
+    process.env.TKCCLTO_LOCAL_AI_API_KEY = previousKey
+    process.env.TKCCLTO_LOCAL_AI_MODEL = previousModel
+
+    assert.equal(result.analysisStatus, 'completed')
+    assert.equal(result.sceneSummary, 'single person indoors')
+  })
+})

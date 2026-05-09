@@ -32,7 +32,7 @@ import {
   updateSessionProfileLoginState,
   updateTaskPreset,
 } from '@/lib/repository'
-import { updateRuntimeSettings } from '@/lib/runtime-settings'
+import { resolveSecretSettingUpdate, updateRuntimeSettings } from '@/lib/runtime-settings'
 import type { AnalysisEvaluationStatus, SessionLoginState, SessionProfile, TaskPreset } from '@/lib/types'
 
 function revalidateCorePages() {
@@ -463,20 +463,30 @@ export async function updateRuntimeSettingsAction(formData: FormData) {
   }
 
   if (scope === 'local_ai') {
+    const secretUpdate = resolveSecretSettingUpdate(
+      String(formData.get('apiKey') ?? ''),
+      formData.get('clearApiKey') === 'on',
+    )
+
     updateRuntimeSettings({
       local_ai_label: String(formData.get('label') ?? '').trim(),
       local_ai_endpoint: String(formData.get('endpoint') ?? '').trim(),
       local_ai_model: String(formData.get('model') ?? '').trim(),
-      local_ai_api_key: String(formData.get('apiKey') ?? '').trim(),
+      ...(secretUpdate.shouldUpdate ? { local_ai_api_key: secretUpdate.value } : {}),
     })
   }
 
   if (scope === 'cloud_ai') {
+    const secretUpdate = resolveSecretSettingUpdate(
+      String(formData.get('apiKey') ?? ''),
+      formData.get('clearApiKey') === 'on',
+    )
+
     updateRuntimeSettings({
       cloud_ai_label: String(formData.get('label') ?? '').trim(),
       cloud_ai_endpoint: String(formData.get('endpoint') ?? '').trim(),
       cloud_ai_model: String(formData.get('model') ?? '').trim(),
-      cloud_ai_api_key: String(formData.get('apiKey') ?? '').trim(),
+      ...(secretUpdate.shouldUpdate ? { cloud_ai_api_key: secretUpdate.value } : {}),
     })
   }
 

@@ -26,6 +26,19 @@ export interface RuntimeSettingsSnapshot {
   cloudAiApiKey: string | null
 }
 
+export interface RuntimeSettingsPageSnapshot {
+  ocrCommand: string | null
+  ocrLanguage: string
+  localAiLabel: string | null
+  localAiEndpoint: string | null
+  localAiModel: string | null
+  hasLocalAiApiKey: boolean
+  cloudAiLabel: string | null
+  cloudAiEndpoint: string | null
+  cloudAiModel: string | null
+  hasCloudAiApiKey: boolean
+}
+
 function normalizeSettingValue(value: string | null | undefined) {
   const normalized = value?.trim() ?? ''
   return normalized || null
@@ -57,6 +70,46 @@ export function getRuntimeSettingsSnapshot(): RuntimeSettingsSnapshot {
     cloudAiEndpoint: readSetting('cloud_ai_endpoint', 'TKCCLTO_CLOUD_AI_ENDPOINT'),
     cloudAiModel: readSetting('cloud_ai_model', 'TKCCLTO_CLOUD_AI_MODEL'),
     cloudAiApiKey: readSetting('cloud_ai_api_key', 'TKCCLTO_CLOUD_AI_API_KEY'),
+  }
+}
+
+export function getRuntimeSettingsPageSnapshot(): RuntimeSettingsPageSnapshot {
+  const snapshot = getRuntimeSettingsSnapshot()
+
+  return {
+    ocrCommand: snapshot.ocrCommand,
+    ocrLanguage: snapshot.ocrLanguage,
+    localAiLabel: snapshot.localAiLabel,
+    localAiEndpoint: snapshot.localAiEndpoint,
+    localAiModel: snapshot.localAiModel,
+    hasLocalAiApiKey: Boolean(snapshot.localAiApiKey),
+    cloudAiLabel: snapshot.cloudAiLabel,
+    cloudAiEndpoint: snapshot.cloudAiEndpoint,
+    cloudAiModel: snapshot.cloudAiModel,
+    hasCloudAiApiKey: Boolean(snapshot.cloudAiApiKey),
+  }
+}
+
+export function resolveSecretSettingUpdate(submittedValue: string | null | undefined, clearRequested: boolean) {
+  const normalized = submittedValue?.trim() ?? ''
+
+  if (clearRequested) {
+    return {
+      shouldUpdate: true,
+      value: null as string | null,
+    }
+  }
+
+  if (normalized) {
+    return {
+      shouldUpdate: true,
+      value: normalized,
+    }
+  }
+
+  return {
+    shouldUpdate: false,
+    value: null as string | null,
   }
 }
 

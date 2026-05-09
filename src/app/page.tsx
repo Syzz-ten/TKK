@@ -7,7 +7,7 @@ import { getDictionary } from '@/lib/i18n'
 import { getCurrentLocale } from '@/lib/i18n.server'
 import { getDashboardData, getReviewInsights } from '@/lib/repository'
 import { getRuntimeReadiness } from '@/lib/runtime-readiness'
-import { getRuntimeSettingsSnapshot } from '@/lib/runtime-settings'
+import { getRuntimeSettingsPageSnapshot } from '@/lib/runtime-settings'
 
 export const dynamic = 'force-dynamic'
 
@@ -19,7 +19,13 @@ export default async function DashboardPage() {
   const dashboard = getDashboardData()
   const reviewQueue = getReviewInsights(4)
   const runtime = getRuntimeReadiness()
-  const runtimeSettings = getRuntimeSettingsSnapshot()
+  const runtimeSettings = getRuntimeSettingsPageSnapshot()
+  const configuredStatusLabel = locale === 'zh-CN' ? '已配置' : 'Configured'
+  const missingStatusLabel = locale === 'zh-CN' ? '未配置' : 'Not configured'
+  const keepExistingKeyHint =
+    locale === 'zh-CN' ? '留空将保留现有密钥。' : 'Leave blank to keep the current key.'
+  const clearExistingKeyLabel =
+    locale === 'zh-CN' ? '清空当前密钥' : 'Clear the current API key'
 
   return (
     <div className="page-stack">
@@ -126,7 +132,17 @@ export default async function DashboardPage() {
               </div>
               <div className="field">
                 <label htmlFor="localAiApiKey">{dashboardCopy.runtime.apiKeyLabel}</label>
-                <input id="localAiApiKey" name="apiKey" defaultValue={runtimeSettings.localAiApiKey ?? ''} />
+                <input id="localAiApiKey" name="apiKey" type="password" defaultValue="" autoComplete="new-password" />
+                <p className="subtle-copy">
+                  {locale === 'zh-CN' ? '密钥状态：' : 'API key status: '}
+                  {runtimeSettings.hasLocalAiApiKey ? configuredStatusLabel : missingStatusLabel}
+                </p>
+                <p className="subtle-copy">{keepExistingKeyHint}</p>
+              </div>
+              <div className="field">
+                <label>
+                  <input type="checkbox" name="clearApiKey" value="on" /> {clearExistingKeyLabel}
+                </label>
               </div>
               <div className="action-row">
                 <button type="submit" className="secondary-button">
@@ -175,7 +191,17 @@ export default async function DashboardPage() {
               </div>
               <div className="field">
                 <label htmlFor="cloudAiApiKey">{dashboardCopy.runtime.apiKeyLabel}</label>
-                <input id="cloudAiApiKey" name="apiKey" defaultValue={runtimeSettings.cloudAiApiKey ?? ''} />
+                <input id="cloudAiApiKey" name="apiKey" type="password" defaultValue="" autoComplete="new-password" />
+                <p className="subtle-copy">
+                  {locale === 'zh-CN' ? '密钥状态：' : 'API key status: '}
+                  {runtimeSettings.hasCloudAiApiKey ? configuredStatusLabel : missingStatusLabel}
+                </p>
+                <p className="subtle-copy">{keepExistingKeyHint}</p>
+              </div>
+              <div className="field">
+                <label>
+                  <input type="checkbox" name="clearApiKey" value="on" /> {clearExistingKeyLabel}
+                </label>
               </div>
               <div className="action-row">
                 <button type="submit" className="secondary-button">
