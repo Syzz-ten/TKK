@@ -1,4 +1,5 @@
 import { AiProbePanel } from '@/components/ai-probe-panel'
+import { PendingSubmitButton } from '@/components/pending-submit-button'
 import { SectionCard } from '@/components/section-card'
 import { StatusPill } from '@/components/status-pill'
 import { updateRuntimeSettingsAction } from '@/lib/actions'
@@ -26,6 +27,7 @@ export default async function DashboardPage() {
     locale === 'zh-CN' ? '留空将保留现有密钥。' : 'Leave blank to keep the current key.'
   const clearExistingKeyLabel =
     locale === 'zh-CN' ? '清空当前密钥' : 'Clear the current API key'
+  const savePendingLabel = locale === 'zh-CN' ? '保存中...' : 'Saving...'
 
   return (
     <div className="page-stack">
@@ -86,9 +88,9 @@ export default async function DashboardPage() {
                 <input id="ocrLanguage" name="ocrLanguage" defaultValue={runtimeSettings.ocrLanguage} />
               </div>
               <div className="action-row">
-                <button type="submit" className="secondary-button">
+                <PendingSubmitButton className="secondary-button" pendingLabel={savePendingLabel}>
                   {locale === 'zh-CN' ? '保存 OCR 设置' : 'Save OCR settings'}
-                </button>
+                </PendingSubmitButton>
               </div>
             </form>
           </article>
@@ -145,9 +147,9 @@ export default async function DashboardPage() {
                 </label>
               </div>
               <div className="action-row">
-                <button type="submit" className="secondary-button">
+                <PendingSubmitButton className="secondary-button" pendingLabel={savePendingLabel}>
                   {locale === 'zh-CN' ? '保存本地 AI 设置' : 'Save local AI settings'}
-                </button>
+                </PendingSubmitButton>
               </div>
             </form>
           </article>
@@ -204,9 +206,9 @@ export default async function DashboardPage() {
                 </label>
               </div>
               <div className="action-row">
-                <button type="submit" className="secondary-button">
+                <PendingSubmitButton className="secondary-button" pendingLabel={savePendingLabel}>
                   {locale === 'zh-CN' ? '保存云端 AI 设置' : 'Save cloud AI settings'}
-                </button>
+                </PendingSubmitButton>
               </div>
             </form>
           </article>
@@ -349,7 +351,6 @@ export default async function DashboardPage() {
     </div>
   )
 }
-
 
 
 

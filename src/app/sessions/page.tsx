@@ -9,6 +9,7 @@ import {
 import { getDictionary, getStatusLabel } from '@/lib/i18n'
 import { getCurrentLocale } from '@/lib/i18n.server'
 import { listSessionProfiles } from '@/lib/repository'
+import { PendingSubmitButton } from '@/components/pending-submit-button'
 import { localizeSessionMessage, localizeSessionName, localizeSessionNote } from '@/lib/ui-labels'
 
 export const dynamic = 'force-dynamic'
@@ -80,6 +81,7 @@ export default async function SessionsPage({
   const copy = getDictionary(locale)
   const common = copy.common
   const sessionCopy = copy.sessions
+  const actionPendingLabel = locale === 'zh-CN' ? '处理中...' : 'Working...'
   const resolvedSearchParams = (await searchParams) ?? {}
   const sessionSaved = normalizeQueryValue(resolvedSearchParams.sessionSaved) === '1'
   const actionError = normalizeQueryValue(resolvedSearchParams.actionError)
@@ -150,9 +152,9 @@ export default async function SessionsPage({
               <textarea id="notes" name="notes" placeholder={sessionCopy.placeholders.notes} />
             </div>
             <div className="action-row">
-              <button type="submit" className="primary-button">
+              <PendingSubmitButton className="primary-button" pendingLabel={actionPendingLabel}>
                 {sessionCopy.save}
-              </button>
+              </PendingSubmitButton>
             </div>
           </form>
         </section>
@@ -181,9 +183,9 @@ export default async function SessionsPage({
                     </div>
                     <form action={setActiveSessionProfileAction}>
                       <input type="hidden" name="sessionId" value={session.id} />
-                      <button type="submit" className="secondary-button">
+                      <PendingSubmitButton className="secondary-button" pendingLabel={actionPendingLabel}>
                         {session.isActive ? common.active : common.makeActive}
-                      </button>
+                      </PendingSubmitButton>
                     </form>
                   </div>
                   <p className="subtle-copy">{localizeSessionNote(session.notes, locale) || common.noNotes}</p>
@@ -216,16 +218,16 @@ export default async function SessionsPage({
                     <form action={launchSessionBrowserAction}>
                       <input type="hidden" name="sessionId" value={session.id} />
                       <input type="hidden" name="keywordText" value="" />
-                      <button type="submit" className="primary-button">
+                      <PendingSubmitButton className="primary-button" pendingLabel={actionPendingLabel}>
                         {session.loginState !== 'ready' ? sessionCopy.relogin : sessionCopy.openLogin}
-                      </button>
+                      </PendingSubmitButton>
                     </form>
                     <form action={refreshSessionLoginStateAction}>
                       <input type="hidden" name="sessionId" value={session.id} />
                       <input type="hidden" name="keywordText" value="" />
-                      <button type="submit" className="secondary-button">
+                      <PendingSubmitButton className="secondary-button" pendingLabel={actionPendingLabel}>
                         {sessionCopy.refreshStatus}
-                      </button>
+                      </PendingSubmitButton>
                     </form>
                   </div>
                   <details style={{ marginTop: 14 }}>
@@ -275,16 +277,16 @@ export default async function SessionsPage({
                         />
                       </div>
                       <div className="action-row">
-                        <button type="submit" className="secondary-button">
+                        <PendingSubmitButton className="secondary-button" pendingLabel={actionPendingLabel}>
                           {locale === 'zh-CN' ? '保存修改' : 'Save changes'}
-                        </button>
+                        </PendingSubmitButton>
                       </div>
                     </form>
                     <form action={hideSessionProfileAction} className="action-row" style={{ marginTop: 8 }}>
                       <input type="hidden" name="sessionId" value={session.id} />
-                      <button type="submit" className="secondary-button">
+                      <PendingSubmitButton className="secondary-button" pendingLabel={actionPendingLabel}>
                         {locale === 'zh-CN' ? '删除并隐藏此档案' : 'Hide this profile'}
-                      </button>
+                      </PendingSubmitButton>
                     </form>
                   </details>
                 </div>

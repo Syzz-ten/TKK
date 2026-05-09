@@ -12,6 +12,7 @@ import {
 } from '@/lib/actions'
 import { TasksAutoRefresh } from '@/app/tasks/auto-refresh'
 import { TasksWorkbenchShell } from '@/app/tasks/workbench-shell'
+import { PendingSubmitButton } from '@/components/pending-submit-button'
 import { StatusPill } from '@/components/status-pill'
 import { buildFrameCaptureImageUrl } from '@/lib/frame-capture-url'
 import { getDictionary, getStatusLabel } from '@/lib/i18n'
@@ -437,6 +438,7 @@ export default async function TasksPage({
   const copy = getDictionary(locale)
   const common = copy.common
   const taskCopy = copy.tasks
+  const actionPendingLabel = locale === 'zh-CN' ? '处理中...' : 'Working...'
   const resolvedSearchParams = (await searchParams) ?? {}
   const presetSaved = normalizeQueryValue(resolvedSearchParams.presetSaved) === '1'
   const presetUpdated = normalizeQueryValue(resolvedSearchParams.presetUpdated) === '1'
@@ -1044,9 +1046,9 @@ export default async function TasksPage({
               {continueTask ? (
                 <form action={continueSourcingTaskAction} className="action-row">
                   <input type="hidden" name="sourcingTaskId" value={continueTask.id} />
-                  <button type="submit" className="secondary-button">
+                  <PendingSubmitButton className="secondary-button" pendingLabel={actionPendingLabel}>
                     {taskCopy.continueTask}
-                  </button>
+                  </PendingSubmitButton>
                 </form>
               ) : null}
               {focusedSourcingTask ? (
@@ -1055,9 +1057,9 @@ export default async function TasksPage({
                   <form action={hideSourcingTaskAction} className="action-row" style={{ marginTop: 10 }}>
                     <input type="hidden" name="sourcingTaskId" value={focusedSourcingTask.id} />
                     <input type="hidden" name="taskName" value={focusedSourcingTask.name} />
-                    <button type="submit" className="secondary-button">
+                    <PendingSubmitButton className="secondary-button" pendingLabel={actionPendingLabel}>
                       {locale === 'zh-CN' ? '确认隐藏此任务' : 'Confirm hide'}
-                    </button>
+                    </PendingSubmitButton>
                   </form>
                 </details>
               ) : null}
@@ -1084,9 +1086,9 @@ export default async function TasksPage({
                           <input type="hidden" name="sessionId" value={activeSession.id} />
                           <input type="hidden" name="keywordText" value="" />
                           <input type="hidden" name="returnTo" value="/tasks" />
-                          <button type="submit" className="secondary-button">
+                          <PendingSubmitButton className="secondary-button" pendingLabel={actionPendingLabel}>
                             {taskCopy.sessionExpiredCallToAction}
-                          </button>
+                          </PendingSubmitButton>
                         </form>
                       ) : null}
                     </div>
@@ -1122,9 +1124,9 @@ export default async function TasksPage({
                       <input id="keywordText" name="keywordText" placeholder={taskCopy.placeholders.keyword} />
                     </div>
                     <div className="action-row">
-                      <button type="submit" className="primary-button">
+                      <PendingSubmitButton className="primary-button" pendingLabel={actionPendingLabel}>
                         {taskCopy.buttons.start}
-                      </button>
+                      </PendingSubmitButton>
                     </div>
                   </form>
                 </section>
@@ -1156,9 +1158,9 @@ export default async function TasksPage({
                       </div>
                     </div>
                     <div className="action-row">
-                      <button type="submit" className="secondary-button">
+                      <PendingSubmitButton className="secondary-button" pendingLabel={actionPendingLabel}>
                         {taskCopy.buttons.open}
-                      </button>
+                      </PendingSubmitButton>
                     </div>
                   </form>
                 </section>
@@ -1218,9 +1220,9 @@ export default async function TasksPage({
                       </div>
                     </div>
                     <div className="action-row">
-                      <button type="submit" className="primary-button">
+                      <PendingSubmitButton className="primary-button" pendingLabel={actionPendingLabel}>
                         {taskCopy.buttons.savePreset}
-                      </button>
+                      </PendingSubmitButton>
                     </div>
                   </form>
                 </section>
@@ -1293,16 +1295,16 @@ export default async function TasksPage({
                               <input id={`preset-capture-comments-${preset.id}`} name="captureComments" type="checkbox" defaultChecked={preset.captureComments} />
                             </div>
                             <div className="action-row">
-                              <button type="submit" className="secondary-button">
+                              <PendingSubmitButton className="secondary-button" pendingLabel={actionPendingLabel}>
                                 {locale === 'zh-CN' ? '保存预设修改' : 'Save preset changes'}
-                              </button>
+                              </PendingSubmitButton>
                             </div>
                           </form>
                           <form action={hideTaskPresetAction} className="action-row" style={{ marginTop: 8 }}>
                             <input type="hidden" name="presetId" value={preset.id} />
-                            <button type="submit" className="secondary-button">
+                            <PendingSubmitButton className="secondary-button" pendingLabel={actionPendingLabel}>
                               {locale === 'zh-CN' ? '删除并隐藏此预设' : 'Hide this preset'}
-                            </button>
+                            </PendingSubmitButton>
                           </form>
                         </article>
                       ))
@@ -1421,9 +1423,9 @@ export default async function TasksPage({
                           {task.status === 'collected_limit_reached' && task.approvedCount < task.approvedCountTarget ? (
                             <form action={continueSourcingTaskAction} className="action-row">
                               <input type="hidden" name="sourcingTaskId" value={task.id} />
-                              <button type="submit" className="secondary-button task-card-button">
+                              <PendingSubmitButton className="secondary-button task-card-button" pendingLabel={actionPendingLabel}>
                                 {taskCopy.continueTask}
-                              </button>
+                              </PendingSubmitButton>
                             </form>
                           ) : (
                             <p className="subtle-copy task-card-action-hint">
@@ -1448,9 +1450,9 @@ export default async function TasksPage({
                             <form action={hideSourcingTaskAction} className="action-row">
                               <input type="hidden" name="sourcingTaskId" value={task.id} />
                               <input type="hidden" name="taskName" value={task.name} />
-                              <button type="submit" className="secondary-button task-card-button">
+                              <PendingSubmitButton className="secondary-button task-card-button" pendingLabel={actionPendingLabel}>
                                 {locale === 'zh-CN' ? '确认隐藏此任务' : 'Confirm hide'}
-                              </button>
+                              </PendingSubmitButton>
                             </form>
                           </details>
                         </div>

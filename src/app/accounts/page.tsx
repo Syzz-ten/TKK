@@ -1,4 +1,5 @@
 import { createMonitoredAccountAction } from '@/lib/actions'
+import { PendingSubmitButton } from '@/components/pending-submit-button'
 import { getDictionary } from '@/lib/i18n'
 import { getCurrentLocale } from '@/lib/i18n.server'
 import { listMonitoredAccounts } from '@/lib/repository'
@@ -39,6 +40,7 @@ export default async function AccountsPage({
   const copy = getDictionary(locale)
   const common = copy.common
   const accountCopy = copy.accounts
+  const actionPendingLabel = locale === 'zh-CN' ? '处理中...' : 'Working...'
   const resolvedSearchParams = (await searchParams) ?? {}
   const actionError = normalizeQueryValue(resolvedSearchParams.actionError)
   const actionErrorNotice = getAccountsActionErrorNotice(actionError, locale)
@@ -85,9 +87,9 @@ export default async function AccountsPage({
               <textarea id="notes" name="notes" placeholder={accountCopy.placeholders.notes} />
             </div>
             <div className="action-row">
-              <button type="submit" className="primary-button">
+              <PendingSubmitButton className="primary-button" pendingLabel={actionPendingLabel}>
                 {accountCopy.save}
-              </button>
+              </PendingSubmitButton>
             </div>
           </form>
         </section>

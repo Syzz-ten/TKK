@@ -1,6 +1,7 @@
 import Image from 'next/image'
 
 import { saveAnalysisEvaluationAction } from '@/lib/actions'
+import { PendingSubmitButton } from '@/components/pending-submit-button'
 import {
   getLatestEvaluationStatus,
   matchesEvaluationProviderFilter,
@@ -53,6 +54,7 @@ export default async function EvaluationsPage({
   const copy = getDictionary(locale)
   const common = copy.common
   const evaluationCopy = copy.evaluations
+  const actionPendingLabel = locale === 'zh-CN' ? '保存中...' : 'Saving...'
   const resolvedSearchParams = (await searchParams) ?? {}
   const statusFilter = normalizeEvaluationStatusFilter(normalizeQueryValue(resolvedSearchParams.status))
   const providerFilter = normalizeEvaluationProviderFilter(normalizeQueryValue(resolvedSearchParams.provider))
@@ -222,15 +224,15 @@ export default async function EvaluationsPage({
                         <input id={`reviewer-note-${video.id}`} name="reviewerNote" placeholder={evaluationCopy.notePlaceholder} defaultValue={latestEvaluation?.reviewerNote ?? ''} />
                       </div>
                       <div className="action-row" style={{ gap: 8 }}>
-                        <button type="submit" name="evaluationStatus" value="accepted" className="secondary-button">
+                        <PendingSubmitButton name="evaluationStatus" value="accepted" className="secondary-button" pendingLabel={actionPendingLabel}>
                           {evaluationCopy.markAccepted}
-                        </button>
-                        <button type="submit" name="evaluationStatus" value="rejected" className="secondary-button">
+                        </PendingSubmitButton>
+                        <PendingSubmitButton name="evaluationStatus" value="rejected" className="secondary-button" pendingLabel={actionPendingLabel}>
                           {evaluationCopy.markRejected}
-                        </button>
-                        <button type="submit" name="evaluationStatus" value="uncertain" className="secondary-button">
+                        </PendingSubmitButton>
+                        <PendingSubmitButton name="evaluationStatus" value="uncertain" className="secondary-button" pendingLabel={actionPendingLabel}>
                           {evaluationCopy.markUncertain}
-                        </button>
+                        </PendingSubmitButton>
                       </div>
                     </form>
                   </div>

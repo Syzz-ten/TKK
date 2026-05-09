@@ -1,6 +1,7 @@
 import Image from 'next/image'
 
 import { saveAnalysisEvaluationAction } from '@/lib/actions'
+import { PendingSubmitButton } from '@/components/pending-submit-button'
 import { StatusPill } from '@/components/status-pill'
 import { getEvidenceAgreementDetails, type EvidenceAgreement } from '@/lib/domain/evidence-agreement'
 import { filterReviewRows } from '@/lib/domain/review-export'
@@ -135,6 +136,7 @@ export default async function VideosPage({
   const copy = getDictionary(locale)
   const common = copy.common
   const videoCopy = copy.videos
+  const actionPendingLabel = locale === 'zh-CN' ? '保存中...' : 'Saving...'
   const resolvedSearchParams = (await searchParams) ?? {}
   const aiFilter = normalizeAiFilter(normalizeQueryValue(resolvedSearchParams.aiFilter))
   const evaluationFilter = normalizeEvaluationFilter(normalizeQueryValue(resolvedSearchParams.evaluationFilter))
@@ -428,15 +430,15 @@ export default async function VideosPage({
                         <input type="hidden" name="videoId" value={video.id} />
                         <input type="hidden" name="candidateId" value={video.latestTaskCandidate?.id ?? ''} />
                         <input type="hidden" name="returnTo" value={videoReturnTo} />
-                        <button type="submit" name="evaluationStatus" value="accepted" className="secondary-button">
+                        <PendingSubmitButton name="evaluationStatus" value="accepted" className="secondary-button" pendingLabel={actionPendingLabel}>
                           {videoCopy.markAccepted}
-                        </button>
-                        <button type="submit" name="evaluationStatus" value="rejected" className="secondary-button">
+                        </PendingSubmitButton>
+                        <PendingSubmitButton name="evaluationStatus" value="rejected" className="secondary-button" pendingLabel={actionPendingLabel}>
                           {videoCopy.markRejected}
-                        </button>
-                        <button type="submit" name="evaluationStatus" value="uncertain" className="secondary-button">
+                        </PendingSubmitButton>
+                        <PendingSubmitButton name="evaluationStatus" value="uncertain" className="secondary-button" pendingLabel={actionPendingLabel}>
                           {videoCopy.markUncertain}
-                        </button>
+                        </PendingSubmitButton>
                       </form>
                     </div>
                   </div>
@@ -449,6 +451,5 @@ export default async function VideosPage({
     </div>
   )
 }
-
 
 
