@@ -27,6 +27,22 @@ function normalizeQueryValue(value: string | string[] | undefined) {
   return value ?? ''
 }
 
+function getVideosActionErrorNotice(code: string, locale: 'zh-CN' | 'en') {
+  if (code !== 'evaluation_invalid_submission') {
+    return null
+  }
+
+  return locale === 'zh-CN'
+    ? {
+        title: '评估没有保存。',
+        message: '缺少视频 ID 或评估状态无效。请刷新页面后重新点击评估按钮。',
+      }
+    : {
+        title: 'The evaluation was not saved.',
+        message: 'The video ID or evaluation status was missing. Refresh the page and try again.',
+      }
+}
+
 function normalizeAiFilter(value: string): AiFilter {
   if (value === 'only_ai' || value === 'hide_ai') {
     return value
@@ -122,8 +138,14 @@ export default async function VideosPage({
   const resolvedSearchParams = (await searchParams) ?? {}
   const aiFilter = normalizeAiFilter(normalizeQueryValue(resolvedSearchParams.aiFilter))
   const evaluationFilter = normalizeEvaluationFilter(normalizeQueryValue(resolvedSearchParams.evaluationFilter))
+  const actionError = normalizeQueryValue(resolvedSearchParams.actionError)
+  const actionErrorNotice = getVideosActionErrorNotice(actionError, locale)
   const allVideos = getReviewInsights(24)
   const videos = filterReviewRows(allVideos, aiFilter, evaluationFilter)
+  const videoReturnTo = `/videos?${new URLSearchParams({
+    aiFilter,
+    evaluationFilter,
+  }).toString()}`
   const exportHref = "/api/videos/export?" + new URLSearchParams({
     aiFilter,
     evaluationFilter,
@@ -138,6 +160,15 @@ export default async function VideosPage({
           <p className="subtle-copy">{videoCopy.description}</p>
         </div>
       </section>
+
+      {actionErrorNotice ? (
+        <section className="surface-card section-card" style={{ padding: '18px 24px' }}>
+          <strong>{actionErrorNotice.title}</strong>
+          <p className="subtle-copy" style={{ marginTop: 8 }}>
+            {actionErrorNotice.message}
+          </p>
+        </section>
+      ) : null}
 
       <section className="surface-card section-card">
         <div className="section-header">
@@ -396,6 +427,7 @@ export default async function VideosPage({
                       <form action={saveAnalysisEvaluationAction} className="inline-meta" style={{ marginTop: 8, gap: 8 }}>
                         <input type="hidden" name="videoId" value={video.id} />
                         <input type="hidden" name="candidateId" value={video.latestTaskCandidate?.id ?? ''} />
+                        <input type="hidden" name="returnTo" value={videoReturnTo} />
                         <button type="submit" name="evaluationStatus" value="accepted" className="secondary-button">
                           {videoCopy.markAccepted}
                         </button>
@@ -417,7 +449,6 @@ export default async function VideosPage({
     </div>
   )
 }
-
 
 
 

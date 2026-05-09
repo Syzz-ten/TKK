@@ -28,6 +28,22 @@ function normalizeQueryValue(value: string | string[] | undefined) {
   return value ?? ''
 }
 
+function getEvaluationsActionErrorNotice(code: string, locale: 'zh-CN' | 'en') {
+  if (code !== 'evaluation_invalid_submission') {
+    return null
+  }
+
+  return locale === 'zh-CN'
+    ? {
+        title: '评估没有保存。',
+        message: '缺少视频 ID 或评估状态无效。请刷新页面后重新点击评估按钮。',
+      }
+    : {
+        title: 'The evaluation was not saved.',
+        message: 'The video ID or evaluation status was missing. Refresh the page and try again.',
+      }
+}
+
 export default async function EvaluationsPage({
   searchParams,
 }: {
@@ -40,6 +56,12 @@ export default async function EvaluationsPage({
   const resolvedSearchParams = (await searchParams) ?? {}
   const statusFilter = normalizeEvaluationStatusFilter(normalizeQueryValue(resolvedSearchParams.status))
   const providerFilter = normalizeEvaluationProviderFilter(normalizeQueryValue(resolvedSearchParams.provider))
+  const actionError = normalizeQueryValue(resolvedSearchParams.actionError)
+  const actionErrorNotice = getEvaluationsActionErrorNotice(actionError, locale)
+  const evaluationReturnTo = `/evaluations?${new URLSearchParams({
+    status: statusFilter,
+    provider: providerFilter,
+  }).toString()}`
   const allVideos = getReviewInsights(60).filter((video) => video.latestAiAnalysis || video.latestEvaluation)
   const summary = summarizeEvaluationRows(allVideos)
   const videos = allVideos.filter(
@@ -57,6 +79,15 @@ export default async function EvaluationsPage({
           <p className="subtle-copy">{evaluationCopy.description}</p>
         </div>
       </section>
+
+      {actionErrorNotice ? (
+        <section className="surface-card section-card" style={{ padding: '18px 24px' }}>
+          <strong>{actionErrorNotice.title}</strong>
+          <p className="subtle-copy" style={{ marginTop: 8 }}>
+            {actionErrorNotice.message}
+          </p>
+        </section>
+      ) : null}
 
       <section className="metric-grid">
         <article className="metric-card">
@@ -185,6 +216,7 @@ export default async function EvaluationsPage({
                   <div>
                     <form action={saveAnalysisEvaluationAction} className="form-grid">
                       <input type="hidden" name="videoId" value={video.id} />
+                      <input type="hidden" name="returnTo" value={evaluationReturnTo} />
                       <div className="field">
                         <label htmlFor={`reviewer-note-${video.id}`}>{evaluationCopy.noteLabel}</label>
                         <input id={`reviewer-note-${video.id}`} name="reviewerNote" placeholder={evaluationCopy.notePlaceholder} defaultValue={latestEvaluation?.reviewerNote ?? ''} />

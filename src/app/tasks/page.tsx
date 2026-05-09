@@ -111,6 +111,113 @@ function getSessionStateHint(locale: 'zh-CN' | 'en', state: string) {
   return 'The active session does not have a confirmed login-validity record yet.'
 }
 
+function getTasksActionErrorNotice(code: string, locale: 'zh-CN' | 'en') {
+  const notices: Record<string, { title: string; message: string }> =
+    locale === 'zh-CN'
+      ? {
+          missing_session_id: {
+            title: '没有选择会话档案。',
+            message: '请选择一个会话档案，再重新执行打开、刷新或启动操作。',
+          },
+          session_not_found: {
+            title: '找不到这个会话档案。',
+            message: '页面上的会话信息可能已经过期。请刷新页面后重新选择会话。',
+          },
+          missing_preset_name: {
+            title: '预设名称不能为空。',
+            message: '请输入预设名称后再保存。',
+          },
+          missing_preset_id: {
+            title: '没有找到要操作的预设。',
+            message: '请刷新页面后重新选择预设。',
+          },
+          preset_not_found: {
+            title: '预设不存在或已不可用。',
+            message: '请刷新页面后重新选择一个现有预设。',
+          },
+          missing_task_id: {
+            title: '没有找到要操作的任务。',
+            message: '请刷新任务页后重新选择任务。',
+          },
+          task_not_found: {
+            title: '任务不存在或已隐藏。',
+            message: '请返回任务列表，选择仍然可见的任务再操作。',
+          },
+          task_missing_session: {
+            title: '这个任务没有绑定可用会话。',
+            message: '请新建或选择一个有会话档案的任务后再继续。',
+          },
+          task_already_complete: {
+            title: '这个任务已经完成。',
+            message: '无需继续启动新的 continuation run。请在视频或评估页查看结果。',
+          },
+          continue_failed: {
+            title: '继续任务失败。',
+            message: '任务状态没有成功更新。请刷新任务页后重试。',
+          },
+          start_missing_session: {
+            title: '没有选择启动会话。',
+            message: '请选择一个可用会话档案，然后重新点击启动采集任务。',
+          },
+          start_missing_keyword: {
+            title: '缺少采集关键词。',
+            message: '请输入关键词，或选择一个带默认关键词的预设。',
+          },
+        }
+      : {
+          missing_session_id: {
+            title: 'No session profile was selected.',
+            message: 'Choose a session profile before opening, refreshing, or starting a run.',
+          },
+          session_not_found: {
+            title: 'This session profile could not be found.',
+            message: 'The page may be stale. Refresh and choose an existing session profile.',
+          },
+          missing_preset_name: {
+            title: 'Preset name is required.',
+            message: 'Enter a preset name before saving.',
+          },
+          missing_preset_id: {
+            title: 'No preset was selected.',
+            message: 'Refresh the page and choose an existing preset.',
+          },
+          preset_not_found: {
+            title: 'The preset no longer exists.',
+            message: 'Refresh the page and choose an existing preset.',
+          },
+          missing_task_id: {
+            title: 'No task was selected.',
+            message: 'Refresh the tasks page and choose a task again.',
+          },
+          task_not_found: {
+            title: 'The task no longer exists or is hidden.',
+            message: 'Return to the task list and choose a visible task.',
+          },
+          task_missing_session: {
+            title: 'This task has no usable session.',
+            message: 'Create or select a task that is bound to a session profile.',
+          },
+          task_already_complete: {
+            title: 'This task is already complete.',
+            message: 'No continuation run was started. Review the results on the videos or evaluations page.',
+          },
+          continue_failed: {
+            title: 'The task could not be continued.',
+            message: 'The task status was not updated. Refresh the tasks page and try again.',
+          },
+          start_missing_session: {
+            title: 'No launch session was selected.',
+            message: 'Choose a usable session profile, then start the crawl again.',
+          },
+          start_missing_keyword: {
+            title: 'A crawl keyword is required.',
+            message: 'Enter a keyword, or choose a preset with a default keyword.',
+          },
+        }
+
+  return notices[code] ?? null
+}
+
 function getHealthLabel(healthLevel: 'ok' | 'info' | 'warning' | 'danger', locale: 'zh-CN' | 'en') {
   const labels = {
     'zh-CN': {
@@ -338,6 +445,8 @@ export default async function TasksPage({
   const taskName = normalizeQueryValue(resolvedSearchParams.taskName)
   const runBlocked = normalizeQueryValue(resolvedSearchParams.runBlocked) === '1'
   const runStarted = normalizeQueryValue(resolvedSearchParams.runStarted) === '1'
+  const actionError = normalizeQueryValue(resolvedSearchParams.actionError)
+  const actionErrorNotice = getTasksActionErrorNotice(actionError, locale)
   const blockedSessionState = normalizeQueryValue(resolvedSearchParams.sessionState)
   const crawlSessionId = normalizeQueryValue(resolvedSearchParams.crawlSessionId)
   const presets = listTaskPresets()
@@ -425,6 +534,15 @@ export default async function TasksPage({
           </p>
         </div>
       </section>
+
+      {actionErrorNotice ? (
+        <section className="surface-card section-card" style={{ padding: '18px 24px' }}>
+          <strong>{actionErrorNotice.title}</strong>
+          <p className="subtle-copy" style={{ marginTop: 8 }}>
+            {actionErrorNotice.message}
+          </p>
+        </section>
+      ) : null}
 
       {presetSaved || presetUpdated ? (
         <section className="surface-card section-card" style={{ padding: '18px 24px' }}>
@@ -965,6 +1083,7 @@ export default async function TasksPage({
                         <form action={refreshSessionLoginStateAction} className="action-row">
                           <input type="hidden" name="sessionId" value={activeSession.id} />
                           <input type="hidden" name="keywordText" value="" />
+                          <input type="hidden" name="returnTo" value="/tasks" />
                           <button type="submit" className="secondary-button">
                             {taskCopy.sessionExpiredCallToAction}
                           </button>
@@ -973,6 +1092,7 @@ export default async function TasksPage({
                     </div>
                   ) : null}
                   <form action={startCrawlSessionAction} className="form-grid">
+                    <input type="hidden" name="returnTo" value="/tasks" />
                     <div className="form-grid compact-two">
                       <div className="field">
                         <label htmlFor="sessionId">{taskCopy.fields.sessionId}</label>
@@ -1017,6 +1137,7 @@ export default async function TasksPage({
                     </div>
                   </div>
                   <form action={launchSessionBrowserAction} className="form-grid">
+                    <input type="hidden" name="returnTo" value="/tasks" />
                     <div className="form-grid compact-two">
                       <div className="field">
                         <label htmlFor="launchSessionId">{taskCopy.fields.sessionId}</label>

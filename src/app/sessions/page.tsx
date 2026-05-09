@@ -36,6 +36,41 @@ function getBrowserEngineLabel(
   return sessionCopy.options.chromium
 }
 
+function getSessionsActionErrorNotice(code: string, locale: 'zh-CN' | 'en') {
+  const notices: Record<string, { title: string; message: string }> =
+    locale === 'zh-CN'
+      ? {
+          missing_session_name: {
+            title: '会话名称不能为空。',
+            message: '请输入会话档案名称后再保存。',
+          },
+          missing_session_id: {
+            title: '没有找到要操作的会话。',
+            message: '请刷新页面后重新选择会话档案。',
+          },
+          session_not_found: {
+            title: '会话档案不存在或已不可用。',
+            message: '页面上的会话信息可能已经过期。请刷新页面后重新选择。',
+          },
+        }
+      : {
+          missing_session_name: {
+            title: 'Session name is required.',
+            message: 'Enter a session profile name before saving.',
+          },
+          missing_session_id: {
+            title: 'No session profile was selected.',
+            message: 'Refresh the page and choose a session profile again.',
+          },
+          session_not_found: {
+            title: 'The session profile no longer exists.',
+            message: 'The page may be stale. Refresh and choose an existing profile.',
+          },
+        }
+
+  return notices[code] ?? null
+}
+
 export default async function SessionsPage({
   searchParams,
 }: {
@@ -47,6 +82,8 @@ export default async function SessionsPage({
   const sessionCopy = copy.sessions
   const resolvedSearchParams = (await searchParams) ?? {}
   const sessionSaved = normalizeQueryValue(resolvedSearchParams.sessionSaved) === '1'
+  const actionError = normalizeQueryValue(resolvedSearchParams.actionError)
+  const actionErrorNotice = getSessionsActionErrorNotice(actionError, locale)
   const sessions = listSessionProfiles()
 
   return (
@@ -58,6 +95,15 @@ export default async function SessionsPage({
           <p className="subtle-copy">{sessionCopy.description}</p>
         </div>
       </section>
+
+      {actionErrorNotice ? (
+        <section className="surface-card section-card" style={{ padding: '18px 24px' }}>
+          <strong>{actionErrorNotice.title}</strong>
+          <p className="subtle-copy" style={{ marginTop: 8 }}>
+            {actionErrorNotice.message}
+          </p>
+        </section>
+      ) : null}
 
       {sessionSaved ? (
         <section className="surface-card section-card" style={{ padding: '18px 24px' }}>
@@ -250,4 +296,3 @@ export default async function SessionsPage({
     </div>
   )
 }
-

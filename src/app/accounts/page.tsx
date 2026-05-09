@@ -6,11 +6,42 @@ import { StatusPill } from '@/components/status-pill'
 
 export const dynamic = 'force-dynamic'
 
-export default async function AccountsPage() {
+function normalizeQueryValue(value: string | string[] | undefined) {
+  if (Array.isArray(value)) {
+    return value[0] ?? ''
+  }
+
+  return value ?? ''
+}
+
+function getAccountsActionErrorNotice(code: string, locale: 'zh-CN' | 'en') {
+  if (code !== 'missing_account_handle') {
+    return null
+  }
+
+  return locale === 'zh-CN'
+    ? {
+        title: '账号 handle 不能为空。',
+        message: '请输入要监控的 TikTok 账号 handle 后再保存。',
+      }
+    : {
+        title: 'Account handle is required.',
+        message: 'Enter the TikTok account handle before saving.',
+      }
+}
+
+export default async function AccountsPage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>
+}) {
   const locale = await getCurrentLocale()
   const copy = getDictionary(locale)
   const common = copy.common
   const accountCopy = copy.accounts
+  const resolvedSearchParams = (await searchParams) ?? {}
+  const actionError = normalizeQueryValue(resolvedSearchParams.actionError)
+  const actionErrorNotice = getAccountsActionErrorNotice(actionError, locale)
   const accounts = listMonitoredAccounts()
 
   return (
@@ -22,6 +53,15 @@ export default async function AccountsPage() {
           <p className="subtle-copy">{accountCopy.description}</p>
         </div>
       </section>
+
+      {actionErrorNotice ? (
+        <section className="surface-card section-card" style={{ padding: '18px 24px' }}>
+          <strong>{actionErrorNotice.title}</strong>
+          <p className="subtle-copy" style={{ marginTop: 8 }}>
+            {actionErrorNotice.message}
+          </p>
+        </section>
+      ) : null}
 
       <section className="two-column">
         <section className="surface-card section-card">
@@ -84,4 +124,3 @@ export default async function AccountsPage() {
     </div>
   )
 }
-

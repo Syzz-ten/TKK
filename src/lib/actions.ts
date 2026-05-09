@@ -43,6 +43,70 @@ function revalidateCorePages() {
   revalidatePath('/accounts')
 }
 
+type ActionReturnPath = '/sessions' | '/tasks' | '/accounts' | '/videos' | '/evaluations'
+
+type ActionErrorCode =
+  | 'missing_session_name'
+  | 'missing_session_id'
+  | 'session_not_found'
+  | 'missing_preset_name'
+  | 'missing_preset_id'
+  | 'preset_not_found'
+  | 'missing_task_id'
+  | 'task_not_found'
+  | 'task_missing_session'
+  | 'task_already_complete'
+  | 'continue_failed'
+  | 'start_missing_session'
+  | 'start_missing_keyword'
+  | 'missing_account_handle'
+  | 'evaluation_invalid_submission'
+
+const allowedActionReturnPaths = new Set<ActionReturnPath>([
+  '/sessions',
+  '/tasks',
+  '/accounts',
+  '/videos',
+  '/evaluations',
+])
+
+function resolveActionReturnPath(formData: FormData, fallbackPath: ActionReturnPath) {
+  const rawReturnTo = String(formData.get('returnTo') ?? '').trim()
+
+  if (
+    !rawReturnTo ||
+    rawReturnTo.includes('\\') ||
+    rawReturnTo.startsWith('//') ||
+    /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(rawReturnTo)
+  ) {
+    return fallbackPath
+  }
+
+  let parsedUrl: URL
+  try {
+    parsedUrl = new URL(rawReturnTo, 'http://tkcclto.local')
+  } catch {
+    return fallbackPath
+  }
+
+  if (parsedUrl.origin !== 'http://tkcclto.local') {
+    return fallbackPath
+  }
+
+  if (!allowedActionReturnPaths.has(parsedUrl.pathname as ActionReturnPath)) {
+    return fallbackPath
+  }
+
+  return `${parsedUrl.pathname}${parsedUrl.search}`
+}
+
+function redirectActionError(formData: FormData, fallbackPath: ActionReturnPath, code: ActionErrorCode) {
+  const returnPath = resolveActionReturnPath(formData, fallbackPath)
+  const redirectUrl = new URL(returnPath, 'http://tkcclto.local')
+  redirectUrl.searchParams.set('actionError', code)
+  redirect(`${redirectUrl.pathname}${redirectUrl.search}`)
+}
+
 function getWorkerLaunchFailureMessage(error: unknown, scriptRelativePath: string) {
   if (isDetachedTsxLaunchError(error)) {
     return `${error.message} Script: ${scriptRelativePath}.`
@@ -181,7 +245,7 @@ async function refreshSessionBrowserStateInline(sessionId: string, keywordText: 
 export async function createSessionProfileAction(formData: FormData) {
   const name = String(formData.get('name') ?? '').trim()
   if (!name) {
-    return
+    return redirectActionError(formData, '/sessions', 'missing_session_name')
   }
 
   const result = createSessionProfile({
@@ -211,8 +275,16 @@ export async function updateSessionProfileAction(formData: FormData) {
   const sessionId = String(formData.get('sessionId') ?? '').trim()
   const name = String(formData.get('name') ?? '').trim()
 
-  if (!sessionId || !name) {
-    return
+  if (!sessionId) {
+    return redirectActionError(formData, '/sessions', 'missing_session_id')
+  }
+
+  if (!name) {
+    return redirectActionError(formData, '/sessions', 'missing_session_name')
+  }
+
+  if (!getSessionProfileById(sessionId)) {
+    return redirectActionError(formData, '/sessions', 'session_not_found')
   }
 
   updateSessionProfile({
@@ -231,7 +303,11 @@ export async function updateSessionProfileAction(formData: FormData) {
 export async function hideSessionProfileAction(formData: FormData) {
   const sessionId = String(formData.get('sessionId') ?? '').trim()
   if (!sessionId) {
-    return
+    return redirectActionError(formData, '/sessions', 'missing_session_id')
+  }
+
+  if (!getSessionProfileById(sessionId)) {
+    return redirectActionError(formData, '/sessions', 'session_not_found')
   }
 
   hideSessionProfile(sessionId)
@@ -241,7 +317,11 @@ export async function hideSessionProfileAction(formData: FormData) {
 export async function setActiveSessionProfileAction(formData: FormData) {
   const sessionId = String(formData.get('sessionId') ?? '').trim()
   if (!sessionId) {
-    return
+    return redirectActionError(formData, '/sessions', 'missing_session_id')
+  }
+
+  if (!getSessionProfileById(sessionId)) {
+    return redirectActionError(formData, '/sessions', 'session_not_found')
   }
 
   setActiveSessionProfile(sessionId)
@@ -253,7 +333,11 @@ export async function launchSessionBrowserAction(formData: FormData) {
   const keywordText = String(formData.get('keywordText') ?? '').trim()
 
   if (!sessionId) {
-    return
+    return redirectActionError(formData, '/sessions', 'missing_session_id')
+  }
+
+  if (!getSessionProfileById(sessionId)) {
+    return redirectActionError(formData, '/sessions', 'session_not_found')
   }
 
   launchSessionForManualLogin(
@@ -269,7 +353,11 @@ export async function refreshSessionLoginStateAction(formData: FormData) {
   const keywordText = String(formData.get('keywordText') ?? '').trim()
 
   if (!sessionId) {
-    return
+    return redirectActionError(formData, '/sessions', 'missing_session_id')
+  }
+
+  if (!getSessionProfileById(sessionId)) {
+    return redirectActionError(formData, '/sessions', 'session_not_found')
   }
 
   refreshSessionBrowserState(
@@ -283,7 +371,7 @@ export async function refreshSessionLoginStateAction(formData: FormData) {
 export async function createTaskPresetAction(formData: FormData) {
   const name = String(formData.get('name') ?? '').trim()
   if (!name) {
-    return
+    return redirectActionError(formData, '/tasks', 'missing_preset_name')
   }
 
   const frameTimestamps = normalizeFrameTimestamps(
@@ -314,8 +402,16 @@ export async function updateTaskPresetAction(formData: FormData) {
   const presetId = String(formData.get('presetId') ?? '').trim()
   const name = String(formData.get('name') ?? '').trim()
 
-  if (!presetId || !name) {
-    return
+  if (!presetId) {
+    return redirectActionError(formData, '/tasks', 'missing_preset_id')
+  }
+
+  if (!name) {
+    return redirectActionError(formData, '/tasks', 'missing_preset_name')
+  }
+
+  if (!getTaskPresetById(presetId)) {
+    return redirectActionError(formData, '/tasks', 'preset_not_found')
   }
 
   const frameTimestamps = normalizeFrameTimestamps(
@@ -346,7 +442,11 @@ export async function updateTaskPresetAction(formData: FormData) {
 export async function hideTaskPresetAction(formData: FormData) {
   const presetId = String(formData.get('presetId') ?? '').trim()
   if (!presetId) {
-    return
+    return redirectActionError(formData, '/tasks', 'missing_preset_id')
+  }
+
+  if (!getTaskPresetById(presetId)) {
+    return redirectActionError(formData, '/tasks', 'preset_not_found')
   }
 
   hideTaskPreset(presetId)
@@ -358,7 +458,11 @@ export async function hideSourcingTaskAction(formData: FormData) {
   const taskName = String(formData.get('taskName') ?? '').trim()
 
   if (!sourcingTaskId) {
-    return
+    return redirectActionError(formData, '/tasks', 'missing_task_id')
+  }
+
+  if (!getSourcingTaskById(sourcingTaskId)) {
+    return redirectActionError(formData, '/tasks', 'task_not_found')
   }
 
   setSourcingTaskUiVisibility({
@@ -377,15 +481,31 @@ export async function startCrawlSessionAction(formData: FormData) {
   const keywordOverride = String(formData.get('keywordText') ?? '').trim()
 
   const preset = presetId ? getTaskPresetById(presetId) : null
+  if (presetId && !preset) {
+    return redirectActionError(formData, '/tasks', 'preset_not_found')
+  }
+
   const keywordText = keywordOverride || preset?.keywordText || ''
 
-  if (!sessionId || !keywordText) {
-    return
+  if (!sessionId) {
+    return redirectActionError(formData, '/tasks', 'start_missing_session')
+  }
+
+  if (!keywordText) {
+    return redirectActionError(formData, '/tasks', 'start_missing_keyword')
   }
 
   let session = getSessionProfileById(sessionId)
+  if (!session) {
+    return redirectActionError(formData, '/tasks', 'session_not_found')
+  }
+
   if (session && sessionNeedsAttention(session.loginState)) {
     session = await refreshSessionBrowserStateInline(sessionId, keywordText)
+  }
+
+  if (!session) {
+    return redirectActionError(formData, '/tasks', 'session_not_found')
   }
 
   if (session && sessionNeedsAttention(session.loginState)) {
@@ -430,17 +550,37 @@ export async function startCrawlSessionAction(formData: FormData) {
 export async function continueSourcingTaskAction(formData: FormData) {
   const sourcingTaskId = String(formData.get('sourcingTaskId') ?? '').trim()
   if (!sourcingTaskId) {
-    return
+    return redirectActionError(formData, '/tasks', 'missing_task_id')
   }
 
   const sourcingTask = getSourcingTaskById(sourcingTaskId)
-  if (!sourcingTask || !sourcingTask.sessionProfileId || sourcingTask.approvedCount >= sourcingTask.approvedCountTarget) {
-    return
+  if (!sourcingTask) {
+    return redirectActionError(formData, '/tasks', 'task_not_found')
+  }
+
+  if (!sourcingTask.sessionProfileId) {
+    return redirectActionError(formData, '/tasks', 'task_missing_session')
+  }
+
+  if (
+    sourcingTask.status === 'completed' ||
+    sourcingTask.status === 'approval_target_reached' ||
+    sourcingTask.approvedCount >= sourcingTask.approvedCountTarget
+  ) {
+    return redirectActionError(formData, '/tasks', 'task_already_complete')
   }
 
   let session = getSessionProfileById(sourcingTask.sessionProfileId)
+  if (!session) {
+    return redirectActionError(formData, '/tasks', 'session_not_found')
+  }
+
   if (session && sessionNeedsAttention(session.loginState)) {
     session = await refreshSessionBrowserStateInline(sourcingTask.sessionProfileId, sourcingTask.keywordText)
+  }
+
+  if (!session) {
+    return redirectActionError(formData, '/tasks', 'session_not_found')
   }
 
   if (session && sessionNeedsAttention(session.loginState)) {
@@ -457,7 +597,7 @@ export async function continueSourcingTaskAction(formData: FormData) {
   })
 
   if (!extendedTask) {
-    return
+    return redirectActionError(formData, '/tasks', 'continue_failed')
   }
 
   const crawlSessionId = createCrawlSession({
@@ -488,7 +628,7 @@ export async function saveAnalysisEvaluationAction(formData: FormData) {
   const reviewerNote = String(formData.get('reviewerNote') ?? '').trim() || null
 
   if (!videoId || !['accepted', 'rejected', 'uncertain'].includes(evaluationStatus)) {
-    return
+    return redirectActionError(formData, '/videos', 'evaluation_invalid_submission')
   }
 
   saveAnalysisEvaluation({
@@ -505,7 +645,7 @@ export async function saveAnalysisEvaluationAction(formData: FormData) {
 export async function createMonitoredAccountAction(formData: FormData) {
   const handle = String(formData.get('handle') ?? '').trim()
   if (!handle) {
-    return
+    return redirectActionError(formData, '/accounts', 'missing_account_handle')
   }
 
   createMonitoredAccount({
