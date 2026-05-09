@@ -6,7 +6,7 @@ import { redirect } from 'next/navigation'
 import { launchSessionBrowser } from '@/lib/browser/launch'
 import { buildTikTokSearchUrl } from '@/lib/browser/paths'
 import { normalizeFrameTimestamps } from '@/lib/domain/video-metrics'
-import { spawnDetachedTsx } from '@/lib/process'
+import { isDetachedTsxLaunchError, preflightDetachedTsx, spawnDetachedTsx } from '@/lib/process'
 import {
   collectTikTokSessionStateSample,
   inferTikTokSessionState,
@@ -29,6 +29,7 @@ import {
   saveAnalysisEvaluation,
   setActiveSessionProfile,
   updateSessionProfile,
+  updateCrawlSessionStatus,
   updateSessionProfileLoginState,
   updateTaskPreset,
 } from '@/lib/repository'
@@ -42,7 +43,41 @@ function revalidateCorePages() {
   revalidatePath('/accounts')
 }
 
+function getWorkerLaunchFailureMessage(error: unknown, scriptRelativePath: string) {
+  if (isDetachedTsxLaunchError(error)) {
+    return `${error.message} Script: ${scriptRelativePath}.`
+  }
+
+  return `Worker launch failed (spawn_failed): Node could not spawn ${scriptRelativePath}.`
+}
+
+function updateSessionWorkerLaunchFailure(sessionId: string, error: unknown, scriptRelativePath: string) {
+  updateSessionProfileLoginState({
+    sessionId,
+    loginState: 'uncertain',
+    loginStateDetail: 'navigation_error',
+    message: getWorkerLaunchFailureMessage(error, scriptRelativePath),
+  })
+}
+
+function updateCrawlWorkerLaunchFailure(crawlSessionId: string, error: unknown, scriptRelativePath: string) {
+  const message = getWorkerLaunchFailureMessage(error, scriptRelativePath)
+
+  updateCrawlSessionStatus(crawlSessionId, 'failed', {
+    progressNote: message,
+    lastErrorText: message,
+    finished: true,
+  })
+}
+
 function runSessionWorker(scriptRelativePath: string, sessionId: string, keywordText: string, message: string) {
+  try {
+    preflightDetachedTsx(scriptRelativePath)
+  } catch (error) {
+    updateSessionWorkerLaunchFailure(sessionId, error, scriptRelativePath)
+    return
+  }
+
   updateSessionProfileLoginState({
     sessionId,
     loginState: 'checking',
@@ -50,10 +85,23 @@ function runSessionWorker(scriptRelativePath: string, sessionId: string, keyword
     message,
   })
 
-  spawnDetachedTsx(scriptRelativePath, [sessionId, buildTikTokSearchUrl(keywordText)])
+  try {
+    spawnDetachedTsx(scriptRelativePath, [sessionId, buildTikTokSearchUrl(keywordText)])
+  } catch (error) {
+    updateSessionWorkerLaunchFailure(sessionId, error, scriptRelativePath)
+  }
 }
 
 function launchSessionForManualLogin(sessionId: string, _keywordText: string, message: string) {
+  const scriptRelativePath = 'scripts/manual-session-launcher.ts'
+
+  try {
+    preflightDetachedTsx(scriptRelativePath)
+  } catch (error) {
+    updateSessionWorkerLaunchFailure(sessionId, error, scriptRelativePath)
+    return
+  }
+
   updateSessionProfileLoginState({
     sessionId,
     loginState: 'checking',
@@ -61,7 +109,11 @@ function launchSessionForManualLogin(sessionId: string, _keywordText: string, me
     message,
   })
 
-  spawnDetachedTsx('scripts/manual-session-launcher.ts', [sessionId, 'https://www.tiktok.com/'])
+  try {
+    spawnDetachedTsx(scriptRelativePath, [sessionId, 'https://www.tiktok.com/'])
+  } catch (error) {
+    updateSessionWorkerLaunchFailure(sessionId, error, scriptRelativePath)
+  }
 }
 
 function refreshSessionBrowserState(sessionId: string, keywordText: string, message: string) {
@@ -363,7 +415,14 @@ export async function startCrawlSessionAction(formData: FormData) {
     sourceContext: 'keyword_player',
   })
 
-  spawnDetachedTsx('scripts/crawl-runner.ts', [crawlSessionId])
+  try {
+    spawnDetachedTsx('scripts/crawl-runner.ts', [crawlSessionId])
+  } catch (error) {
+    updateCrawlWorkerLaunchFailure(crawlSessionId, error, 'scripts/crawl-runner.ts')
+    revalidateCorePages()
+    redirect(`/tasks?crawlSessionId=${encodeURIComponent(crawlSessionId)}`)
+  }
+
   revalidateCorePages()
   redirect(`/tasks?runStarted=1&crawlSessionId=${encodeURIComponent(crawlSessionId)}`)
 }
@@ -412,7 +471,14 @@ export async function continueSourcingTaskAction(formData: FormData) {
     sourceContext: 'keyword_player',
   })
 
-  spawnDetachedTsx('scripts/crawl-runner.ts', [crawlSessionId])
+  try {
+    spawnDetachedTsx('scripts/crawl-runner.ts', [crawlSessionId])
+  } catch (error) {
+    updateCrawlWorkerLaunchFailure(crawlSessionId, error, 'scripts/crawl-runner.ts')
+    revalidateCorePages()
+    redirect(`/tasks?crawlSessionId=${encodeURIComponent(crawlSessionId)}`)
+  }
+
   revalidateCorePages()
 }
 
