@@ -57,6 +57,33 @@ function parseAiMode(value: string): TaskPreset['aiProviderMode'] {
   return 'off'
 }
 
+function isFiniteNumberArrayItem(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function isStringArrayItem(value: unknown): value is string {
+  return typeof value === 'string'
+}
+
+function parseJsonArray<T>(
+  value: unknown,
+  fallback: T[],
+  isArrayItem: (item: unknown) => item is T,
+) {
+  const rawValue = String(value ?? '')
+
+  try {
+    const parsed = JSON.parse(rawValue) as unknown
+    if (!Array.isArray(parsed) || !parsed.every(isArrayItem)) {
+      return [...fallback]
+    }
+
+    return parsed
+  } catch {
+    return [...fallback]
+  }
+}
+
 function parsePresetRow(row: Record<string, unknown>): TaskPreset {
   return {
     id: String(row.id),
@@ -65,7 +92,7 @@ function parsePresetRow(row: Record<string, unknown>): TaskPreset {
     approvedCountTarget: Number(row.approved_count_target ?? 20),
     collectedCountLimit: Number(row.collected_count_limit ?? row.target_new_videos ?? 100),
     maxDurationSeconds: Number(row.max_duration_seconds),
-    frameTimestamps: JSON.parse(String(row.frame_timestamps_json)),
+    frameTimestamps: parseJsonArray(row.frame_timestamps_json, [1, 3, 8], isFiniteNumberArrayItem),
     aiProviderMode: parseAiMode(String(row.ai_provider_mode)),
     captureComments: parseBoolean(Number(row.capture_comments)),
     commentsLimit: Number(row.comments_limit),
@@ -260,13 +287,13 @@ function parseAiAnalysisRow(row: Record<string, unknown>): AiAnalysisRecord {
     isRealPerson: row.is_real_person == null ? null : Number(row.is_real_person) === 1,
     isRealisticStyle: row.is_realistic_style == null ? null : Number(row.is_realistic_style) === 1,
     sceneSummary: row.scene_summary ? String(row.scene_summary) : null,
-    visibleActions: JSON.parse(String(row.visible_actions_json)),
+    visibleActions: parseJsonArray(row.visible_actions_json, [], isStringArrayItem),
     containsProduct: row.contains_product == null ? null : Number(row.contains_product) === 1,
     containsBaby: row.contains_baby == null ? null : Number(row.contains_baby) === 1,
     containsTextOverlay: row.contains_text_overlay == null ? null : Number(row.contains_text_overlay) === 1,
     isAiGenerated: row.is_ai_generated == null ? null : Number(row.is_ai_generated) === 1,
-    matchedTerms: JSON.parse(String(row.matched_terms_json)),
-    evidenceSources: JSON.parse(String(row.evidence_sources_json)),
+    matchedTerms: parseJsonArray(row.matched_terms_json, [], isStringArrayItem),
+    evidenceSources: parseJsonArray(row.evidence_sources_json, [], isStringArrayItem),
     rawResultJson: row.raw_result_json ? String(row.raw_result_json) : null,
     failureReason: row.failure_reason ? String(row.failure_reason) : null,
     createdAt: String(row.created_at),

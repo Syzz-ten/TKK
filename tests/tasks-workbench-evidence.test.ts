@@ -6,7 +6,7 @@ import test from 'node:test'
 
 import { getDb, resetDbForTests } from '../src/lib/db'
 import { buildFrameCaptureImageUrl } from '../src/lib/frame-capture-url'
-import { getFocusedRunEvidenceSelection } from '../src/lib/repository'
+import { getFocusedRunEvidenceSelection, getLatestAiAnalysisBySnapshotId } from '../src/lib/repository'
 
 function withTempDatabase(fn: (tempDirectory: string) => void) {
   const previousCwd = process.cwd()
@@ -649,6 +649,89 @@ test('getFocusedRunEvidenceSelection chooses the latest effective snapshot and f
     assert.equal(selection.status, 'image_missing')
     assert.equal(selection.frameCaptures.length, 1)
     assert.equal(selection.aiAnalysis?.analysisStatus, 'completed')
+  })
+})
+
+test('AI analysis JSON array fields tolerate invalid persisted JSON', () => {
+  withTempDatabase(() => {
+    const db = getDb()
+    seedBaseRun(db)
+    const createdAt = '2026-05-06T09:04:45.000Z'
+    const insertSnapshot = db.prepare(`
+      INSERT INTO video_snapshots (
+        id,
+        video_id,
+        crawl_session_id,
+        snapshot_timestamp,
+        access_state,
+        url
+      ) VALUES (?, ?, ?, ?, ?, ?)
+    `)
+    insertSnapshot.run(
+      'snapshot-invalid',
+      'video-1',
+      'run-1',
+      '2026-05-06T09:04:00.000Z',
+      'active',
+      'https://example.com/video-1?s=invalid',
+    )
+    insertSnapshot.run(
+      'snapshot-normal',
+      'video-1',
+      'run-1',
+      '2026-05-06T09:04:30.000Z',
+      'active',
+      'https://example.com/video-1?s=normal',
+    )
+    const insertAnalysis = db.prepare(`
+      INSERT INTO ai_analyses (
+        id,
+        video_id,
+        snapshot_id,
+        provider_mode,
+        provider_label,
+        analysis_status,
+        visible_actions_json,
+        matched_terms_json,
+        evidence_sources_json,
+        created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `)
+
+    insertAnalysis.run(
+      'analysis-invalid',
+      'video-1',
+      'snapshot-invalid',
+      'local',
+      'Local provider',
+      'completed',
+      '{bad-json',
+      '{"terms":["pregnancy"]}',
+      '["overlay_text",42]',
+      createdAt,
+    )
+    insertAnalysis.run(
+      'analysis-normal',
+      'video-1',
+      'snapshot-normal',
+      'cloud',
+      'Cloud provider',
+      'completed',
+      '["talking to camera"]',
+      '["pregnancy"]',
+      '["caption","overlay_text"]',
+      createdAt,
+    )
+
+    const invalidAnalysis = getLatestAiAnalysisBySnapshotId('snapshot-invalid')
+    assert.deepEqual(invalidAnalysis?.visibleActions, [])
+    assert.deepEqual(invalidAnalysis?.matchedTerms, [])
+    assert.deepEqual(invalidAnalysis?.evidenceSources, [])
+
+    const normalAnalysis = getLatestAiAnalysisBySnapshotId('snapshot-normal')
+    assert.deepEqual(normalAnalysis?.visibleActions, ['talking to camera'])
+    assert.deepEqual(normalAnalysis?.matchedTerms, ['pregnancy'])
+    assert.deepEqual(normalAnalysis?.evidenceSources, ['caption', 'overlay_text'])
   })
 })
 
