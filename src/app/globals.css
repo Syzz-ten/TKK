@@ -48,6 +48,18 @@ button {
   cursor: pointer;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .app-shell {
   display: grid;
   grid-template-columns: 280px minmax(0, 1fr);
@@ -506,6 +518,71 @@ button {
   height: auto;
   border-radius: 8px;
   border: 1px solid rgba(53, 33, 23, 0.08);
+  background: rgba(53, 33, 23, 0.04);
+}
+
+.frame-lightbox-gallery {
+  display: contents;
+}
+
+.frame-lightbox-trigger {
+  display: inline-flex;
+  align-items: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.frame-lightbox-trigger:focus-visible,
+.frame-lightbox-close:focus-visible {
+  outline: 2px solid rgba(230, 87, 63, 0.5);
+  outline-offset: 3px;
+}
+
+.frame-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(26, 16, 12, 0.72);
+}
+
+.frame-lightbox-shell {
+  width: min(960px, 100%);
+  max-height: min(90vh, 900px);
+  display: grid;
+  gap: 16px;
+  padding: 18px;
+  overflow: auto;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 12px;
+  background: rgba(255, 250, 244, 0.98);
+  box-shadow: 0 20px 56px rgba(24, 15, 11, 0.32);
+}
+
+.frame-lightbox-header {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.frame-lightbox-media {
+  display: grid;
+  gap: 12px;
+  justify-items: center;
+}
+
+.frame-lightbox-image {
+  width: min(100%, 720px);
+  max-height: 72vh;
+  height: auto;
+  object-fit: contain;
+  border: 1px solid rgba(53, 33, 23, 0.08);
+  border-radius: 8px;
   background: rgba(53, 33, 23, 0.04);
 }
 

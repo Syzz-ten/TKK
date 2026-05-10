@@ -1,5 +1,3 @@
-import Image from 'next/image'
-
 import {
   continueSourcingTaskAction,
   createTaskPresetAction,
@@ -12,6 +10,7 @@ import {
 } from '@/lib/actions'
 import { TasksAutoRefresh } from '@/app/tasks/auto-refresh'
 import { TasksWorkbenchShell } from '@/app/tasks/workbench-shell'
+import { FrameLightboxGallery } from '@/components/frame-lightbox-gallery'
 import { PendingSubmitButton } from '@/components/pending-submit-button'
 import { StatusPill } from '@/components/status-pill'
 import { buildFrameCaptureImageUrl } from '@/lib/frame-capture-url'
@@ -917,13 +916,24 @@ export default async function TasksPage({
                                   frame_{frame.frameIndex + 1} · t={frame.requestedSecond}s · {frame.captureStatus}
                                 </p>
                                 {frame.imagePath ? (
-                                  <Image
-                                    src={buildFrameCaptureImageUrl(frame.imagePath)}
-                                    alt={`frame ${frame.frameIndex + 1}`}
-                                    width={220}
-                                    height={392}
-                                    unoptimized
-                                    className="tasks-workbench-image"
+                                  <FrameLightboxGallery
+                                    title={locale === 'zh-CN' ? '截图预览' : 'Screenshot preview'}
+                                    emptyLabel={locale === 'zh-CN' ? '暂无截图记录。' : 'No screenshot rows yet.'}
+                                    closeLabel={locale === 'zh-CN' ? '关闭' : 'Close'}
+                                    frames={[
+                                      {
+                                        id: `${frame.frameIndex}-${frame.requestedSecond}`,
+                                        imageUrl: buildFrameCaptureImageUrl(frame.imagePath),
+                                        alt: `frame ${frame.frameIndex + 1}`,
+                                        label: `frame_${frame.frameIndex + 1}`,
+                                        meta: [`t=${frame.requestedSecond}s`, frame.captureStatus],
+                                        thumbnailWidth: 220,
+                                        thumbnailHeight: 392,
+                                        lightboxWidth: 720,
+                                        lightboxHeight: 1280,
+                                        thumbnailClassName: 'tasks-workbench-image',
+                                      },
+                                    ]}
                                   />
                                 ) : (
                                   <div className="empty-state" style={{ padding: 12 }}>
@@ -942,13 +952,24 @@ export default async function TasksPage({
                                 </p>
                                 {evidenceSelection.pageContextCapture.imagePath ? (
                                   <>
-                                    <Image
-                                      src={buildFrameCaptureImageUrl(evidenceSelection.pageContextCapture.imagePath)}
-                                      alt="page context"
-                                      width={220}
-                                      height={310}
-                                      unoptimized
-                                      className="tasks-workbench-image"
+                                    <FrameLightboxGallery
+                                      title={locale === 'zh-CN' ? '页面上下文截图' : 'Page context screenshot'}
+                                      emptyLabel={locale === 'zh-CN' ? '暂无截图记录。' : 'No screenshot rows yet.'}
+                                      closeLabel={locale === 'zh-CN' ? '关闭' : 'Close'}
+                                      frames={[
+                                        {
+                                          id: 'page-context',
+                                          imageUrl: buildFrameCaptureImageUrl(evidenceSelection.pageContextCapture.imagePath),
+                                          alt: 'page context',
+                                          label: 'page_context',
+                                          meta: [evidenceSelection.pageContextCapture.captureStatus],
+                                          thumbnailWidth: 220,
+                                          thumbnailHeight: 310,
+                                          lightboxWidth: 960,
+                                          lightboxHeight: 540,
+                                          thumbnailClassName: 'tasks-workbench-image',
+                                        },
+                                      ]}
                                     />
                                     <p className="subtle-copy">
                                       {buildFrameCaptureImageUrl(evidenceSelection.pageContextCapture.imagePath)}

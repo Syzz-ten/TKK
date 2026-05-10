@@ -1,6 +1,5 @@
-import Image from 'next/image'
-
 import { saveAnalysisEvaluationAction } from '@/lib/actions'
+import { FrameLightboxGallery } from '@/components/frame-lightbox-gallery'
 import { PendingSubmitButton } from '@/components/pending-submit-button'
 import {
   getLatestEvaluationStatus,
@@ -184,21 +183,32 @@ export default async function EvaluationsPage({
                     <strong>{video.authorHandle ? `@${video.authorHandle}` : video.platformVideoId}</strong>
                     <p className="subtle-copy">{video.caption ?? evaluationCopy.noCaption}</p>
                     {previewFrame?.imagePath ? (
-                      <Image
-                        src={buildFrameImageUrl(previewFrame.imagePath)}
-                        alt={`${video.platformVideoId} preview frame`}
-                        width={92}
-                        height={164}
-                        unoptimized
-                        style={{
-                          width: 92,
-                          height: 164,
-                          objectFit: 'cover',
-                          borderRadius: 12,
-                          border: '1px solid var(--border-color)',
-                          background: 'rgba(255,255,255,0.04)',
-                          marginTop: 10,
-                        }}
+                      <FrameLightboxGallery
+                        title={locale === 'zh-CN' ? '截图预览' : 'Screenshot preview'}
+                        emptyLabel={evaluationCopy.empty}
+                        closeLabel={locale === 'zh-CN' ? '关闭' : 'Close'}
+                        frames={[
+                          {
+                            id: `${video.id}-preview`,
+                            imageUrl: buildFrameImageUrl(previewFrame.imagePath),
+                            alt: `${video.platformVideoId} preview frame`,
+                            label: `${video.platformVideoId} preview frame`,
+                            meta: [`F${previewFrame.frameIndex + 1}`, `${previewFrame.requestedSecond}s`],
+                            thumbnailWidth: 92,
+                            thumbnailHeight: 164,
+                            lightboxWidth: 720,
+                            lightboxHeight: 1280,
+                            thumbnailStyle: {
+                              width: 92,
+                              height: 164,
+                              objectFit: 'cover',
+                              borderRadius: 12,
+                              border: '1px solid var(--border-color)',
+                              background: 'rgba(255,255,255,0.04)',
+                              marginTop: 10,
+                            },
+                          },
+                        ]}
                       />
                     ) : null}
                   </div>

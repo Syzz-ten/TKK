@@ -1,6 +1,5 @@
-import Image from 'next/image'
-
 import { saveAnalysisEvaluationAction } from '@/lib/actions'
+import { FrameLightboxGallery } from '@/components/frame-lightbox-gallery'
 import { PendingSubmitButton } from '@/components/pending-submit-button'
 import { StatusPill } from '@/components/status-pill'
 import { getEvidenceAgreementDetails, type EvidenceAgreement } from '@/lib/domain/evidence-agreement'
@@ -284,20 +283,31 @@ export default async function VideosPage({
                         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 8 }}>
                           {visibleFrames.map((frame) => (
                             <figure key={`${video.id}-${frame.frameIndex}-${frame.requestedSecond}`} style={{ margin: 0 }}>
-                              <Image
-                                src={buildFrameImageUrl(frame.imagePath!)}
-                                alt={`${video.platformVideoId} frame ${frame.frameIndex + 1}`}
-                                width={92}
-                                height={164}
-                                unoptimized
-                                style={{
-                                  width: 92,
-                                  height: 164,
-                                  objectFit: 'cover',
-                                  borderRadius: 12,
-                                  border: '1px solid var(--border-color)',
-                                  background: 'rgba(255,255,255,0.04)',
-                                }}
+                              <FrameLightboxGallery
+                                title={locale === 'zh-CN' ? '截图预览' : 'Screenshot preview'}
+                                emptyLabel={videoCopy.noFrameImages}
+                                closeLabel={locale === 'zh-CN' ? '关闭' : 'Close'}
+                                frames={[
+                                  {
+                                    id: `${video.id}-${frame.frameIndex}-${frame.requestedSecond}`,
+                                    imageUrl: buildFrameImageUrl(frame.imagePath!),
+                                    alt: `${video.platformVideoId} frame ${frame.frameIndex + 1}`,
+                                    label: `${video.platformVideoId} frame ${frame.frameIndex + 1}`,
+                                    meta: [`F${frame.frameIndex + 1}`, `${frame.requestedSecond}s`, getStatusLabel(frame.captureStatus, locale)],
+                                    thumbnailWidth: 92,
+                                    thumbnailHeight: 164,
+                                    lightboxWidth: 720,
+                                    lightboxHeight: 1280,
+                                    thumbnailStyle: {
+                                      width: 92,
+                                      height: 164,
+                                      objectFit: 'cover',
+                                      borderRadius: 12,
+                                      border: '1px solid var(--border-color)',
+                                      background: 'rgba(255,255,255,0.04)',
+                                    },
+                                  },
+                                ]}
                               />
                               <figcaption className="subtle-copy" style={{ marginTop: 6, maxWidth: 92 }}>
                                 <div>F{frame.frameIndex + 1} · {frame.requestedSecond}s</div>
@@ -326,20 +336,31 @@ export default async function VideosPage({
                       ) : (
                         <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start', flexWrap: 'wrap', marginTop: 8 }}>
                           {pageContextCapture.imagePath ? (
-                            <Image
-                              src={buildFrameImageUrl(pageContextCapture.imagePath)}
-                              alt={`${video.platformVideoId} page context`}
-                              width={180}
-                              height={102}
-                              unoptimized
-                              style={{
-                                width: 180,
-                                height: 102,
-                                objectFit: 'cover',
-                                borderRadius: 12,
-                                border: '1px solid var(--border-color)',
-                                background: 'rgba(255,255,255,0.04)',
-                              }}
+                            <FrameLightboxGallery
+                              title={locale === 'zh-CN' ? '页面上下文截图' : 'Page context screenshot'}
+                              emptyLabel={videoCopy.pageContextNone}
+                              closeLabel={locale === 'zh-CN' ? '关闭' : 'Close'}
+                              frames={[
+                                {
+                                  id: `${video.id}-page-context`,
+                                  imageUrl: buildFrameImageUrl(pageContextCapture.imagePath),
+                                  alt: `${video.platformVideoId} page context`,
+                                  label: `${video.platformVideoId} page context`,
+                                  meta: [getStatusLabel(pageContextCapture.captureStatus, locale)],
+                                  thumbnailWidth: 180,
+                                  thumbnailHeight: 102,
+                                  lightboxWidth: 960,
+                                  lightboxHeight: 540,
+                                  thumbnailStyle: {
+                                    width: 180,
+                                    height: 102,
+                                    objectFit: 'cover',
+                                    borderRadius: 12,
+                                    border: '1px solid var(--border-color)',
+                                    background: 'rgba(255,255,255,0.04)',
+                                  },
+                                },
+                              ]}
                             />
                           ) : null}
                           <div style={{ maxWidth: 320 }}>
@@ -451,5 +472,4 @@ export default async function VideosPage({
     </div>
   )
 }
-
 
