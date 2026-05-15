@@ -4,8 +4,12 @@ export const runtimeTrackedEventTypes = [
   'browser_attached',
   'entered_playback_page',
   'waiting_for_video_stability',
+  'video_playback_recovery_attempted',
+  'video_playback_recovered',
+  'video_playback_unrecovered',
   'video_stability_passed',
   'candidate_recorded',
+  'duplicate_video_skipped',
   'queued_candidate',
   'evidence_capture_started',
   'captured_frames',
@@ -46,8 +50,12 @@ export interface RuntimeMilestones {
   browserAttached: number
   enteredPlaybackPage: number
   waitingForVideoStability: number
+  videoPlaybackRecoveryAttempted: number
+  videoPlaybackRecovered: number
+  videoPlaybackUnrecovered: number
   videoStabilityPassed: number
   candidateRecorded: number
+  duplicateVideoSkipped: number
   queuedCandidate: number
   evidenceCaptureStarted: number
   capturedFrames: number
@@ -77,6 +85,7 @@ export interface RuntimeMilestones {
 export interface RuntimeIssueFlag {
   code:
     | 'waiting_for_video_stability'
+    | 'video_playback_unrecovered'
     | 'ownership_blocked'
     | 'attach_failed'
     | 'analysis_failed_fetch_failed'
@@ -146,8 +155,12 @@ const emptyMilestones: RuntimeMilestones = {
   browserAttached: 0,
   enteredPlaybackPage: 0,
   waitingForVideoStability: 0,
+  videoPlaybackRecoveryAttempted: 0,
+  videoPlaybackRecovered: 0,
+  videoPlaybackUnrecovered: 0,
   videoStabilityPassed: 0,
   candidateRecorded: 0,
+  duplicateVideoSkipped: 0,
   queuedCandidate: 0,
   evidenceCaptureStarted: 0,
   capturedFrames: 0,
@@ -187,8 +200,12 @@ export function buildRuntimeMilestones(eventCounts: CrawlSessionEventCount[]): R
     browserAttached: getCount(eventCounts, 'browser_attached'),
     enteredPlaybackPage: getCount(eventCounts, 'entered_playback_page'),
     waitingForVideoStability: getCount(eventCounts, 'waiting_for_video_stability'),
+    videoPlaybackRecoveryAttempted: getCount(eventCounts, 'video_playback_recovery_attempted'),
+    videoPlaybackRecovered: getCount(eventCounts, 'video_playback_recovered'),
+    videoPlaybackUnrecovered: getCount(eventCounts, 'video_playback_unrecovered'),
     videoStabilityPassed: getCount(eventCounts, 'video_stability_passed'),
     candidateRecorded: getCount(eventCounts, 'candidate_recorded'),
+    duplicateVideoSkipped: getCount(eventCounts, 'duplicate_video_skipped'),
     queuedCandidate: getCount(eventCounts, 'queued_candidate'),
     evidenceCaptureStarted: getCount(eventCounts, 'evidence_capture_started'),
     capturedFrames: getCount(eventCounts, 'captured_frames'),
@@ -257,6 +274,9 @@ function getEventDrivenStage(eventType: string | null): RunStatusSummary['curren
   if (eventType === 'candidate_recorded') {
     return 'candidate_recorded'
   }
+  if (eventType === 'duplicate_video_skipped') {
+    return 'collecting'
+  }
   if (eventType === 'evidence_capture_started' || eventType === 'captured_frames') {
     return 'evidence_capture'
   }
@@ -314,6 +334,15 @@ function buildIssueFlags(input: {
       severity: 'info',
       message: '正在等待视频稳定，不是卡死。',
       detail: getLatestMessage(eventCounts, 'waiting_for_video_stability'),
+    })
+  }
+
+  if (milestones.videoPlaybackUnrecovered > 0) {
+    issues.push({
+      code: 'video_playback_unrecovered',
+      severity: 'danger',
+      message: '视频播放未恢复，run 已暂停。',
+      detail: getLatestMessage(eventCounts, 'video_playback_unrecovered'),
     })
   }
 
@@ -438,7 +467,10 @@ export function buildRunStatusSummary(input: {
     browserAttached: milestones.browserAttached > 0,
     enteredPlaybackPage: milestones.enteredPlaybackPage > 0,
     passedVideoStabilityGate:
-      milestones.videoStabilityPassed > 0 || milestones.queuedCandidate > 0 || milestones.advancedVideo > 0,
+      milestones.videoStabilityPassed > 0 ||
+      milestones.duplicateVideoSkipped > 0 ||
+      milestones.queuedCandidate > 0 ||
+      milestones.advancedVideo > 0,
     candidateRecorded: milestones.candidateRecorded > 0,
     evidenceCaptured: milestones.capturedFrames > 0,
     ocrFinished: milestones.ocrCompleted + milestones.ocrFailed + milestones.ocrSkipped > 0,
@@ -557,7 +589,7 @@ export function buildRunStatusSummary(input: {
     }
   }
 
-  if (milestones.queuedCandidate > 0 || milestones.advancedVideo > 0) {
+  if (milestones.duplicateVideoSkipped > 0 || milestones.queuedCandidate > 0 || milestones.advancedVideo > 0) {
     return {
       currentStage: 'collecting',
       currentAction: latestEvent?.message ?? 'Collecting candidates.',

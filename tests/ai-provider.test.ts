@@ -5,7 +5,12 @@ import { mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-import { buildAiAnalysisPayload, probeAiProvider, runAiAnalysis } from '@/lib/ai/provider'
+import {
+  buildAiAnalysisPayload,
+  probeAiProvider,
+  probeAiProviderConnectivity,
+  runAiAnalysis,
+} from '@/lib/ai/provider'
 import { resetDbForTests } from '@/lib/db'
 import { updateRuntimeSettings } from '@/lib/runtime-settings'
 
@@ -74,6 +79,63 @@ describe('buildAiAnalysisPayload', () => {
     assert.equal(payload.frames[0]?.overlayText, 'How I was feeling at 6 weeks pregnant')
     assert.equal(payload.frames[0]?.imageBase64, null)
     assert.equal(payload.providerRequest.selectedFrames.length, 1)
+  })
+
+  it('includes custom analysis profile guidance while preserving the core JSON keys', async () => {
+    const payload = await buildAiAnalysisPayload({
+      mode: 'local',
+      video: {
+        platformVideoId: '123',
+        url: 'https://www.tiktok.com/@demo/video/123',
+        authorHandle: 'demo',
+        caption: 'pregnancy update',
+        durationSeconds: 12,
+        publishTimestamp: '2026-04-02T00:00:00.000Z',
+      },
+      analysisProfile: {
+        id: 'profile-1',
+        name: 'OCR-first',
+        description: 'Favor OCR evidence.',
+        promptInstructions: 'Use OCR before visual guessing.',
+        jsonSchemaHint: '{"custom":"guidance-only"}',
+        acceptanceNotes: 'Treat keywords as intent only.',
+        isDefault: false,
+      },
+      frames: [],
+    })
+
+    assert.match(payload.providerRequest.prompt, /Use OCR before visual guessing\./)
+    assert.match(payload.providerRequest.prompt, /Treat keywords as intent only\./)
+    assert.match(payload.providerRequest.prompt, /guidance-only/)
+    assert.match(payload.providerRequest.prompt, /Use exactly these keys: isRealPerson, isRealisticStyle, sceneSummary, visibleActions, containsProduct, containsBaby, containsTextOverlay, isAiGenerated, matchedTerms, evidenceSources\./)
+  })
+
+  it('still emits the default core rule set when profile prompt fields are empty', async () => {
+    const payload = await buildAiAnalysisPayload({
+      mode: 'local',
+      video: {
+        platformVideoId: '123',
+        url: 'https://www.tiktok.com/@demo/video/123',
+        authorHandle: 'demo',
+        caption: 'update',
+        durationSeconds: 12,
+        publishTimestamp: '2026-04-02T00:00:00.000Z',
+      },
+      analysisProfile: {
+        id: 'profile-empty',
+        name: 'Empty profile',
+        description: '',
+        promptInstructions: '',
+        jsonSchemaHint: '',
+        acceptanceNotes: '',
+        isDefault: false,
+      },
+      frames: [],
+    })
+
+    assert.match(payload.providerRequest.prompt, /Do not infer sensitive personal states from appearance only\./)
+    assert.match(payload.providerRequest.prompt, /Treat the keyword context as operator intent, not as direct evidence\./)
+    assert.match(payload.providerRequest.prompt, /Only output the final JSON object\./)
   })
 
   it('threads keyword context into the analysis prompt as relevance guidance only', async () => {
@@ -454,6 +516,89 @@ describe('runAiAnalysis', () => {
     assert.equal(result.containsTextOverlay, true)
     assert.equal(result.isAiGenerated, false)
   })
+
+  it('keeps core keys even when the repair pass sees a custom schema hint', async () => {
+    const previousEndpoint = process.env.TKCCLTO_LOCAL_AI_ENDPOINT
+    const previousModel = process.env.TKCCLTO_LOCAL_AI_MODEL
+    process.env.TKCCLTO_LOCAL_AI_ENDPOINT = 'http://localhost:9999/v1'
+    process.env.TKCCLTO_LOCAL_AI_MODEL = 'demo-model'
+
+    const originalFetch = global.fetch
+    let callCount = 0
+    global.fetch = mock.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      callCount += 1
+      const requestBody = JSON.parse(String(init?.body ?? '{}'))
+
+      if (callCount === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: 'Free-form response without valid JSON.',
+                },
+              },
+            ],
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          },
+        )
+      }
+
+      assert.match(
+        JSON.stringify(requestBody.messages),
+        /Keep exactly these keys: isRealPerson, isRealisticStyle, sceneSummary, visibleActions, containsProduct, containsBaby, containsTextOverlay, isAiGenerated, matchedTerms, evidenceSources\./,
+      )
+
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content:
+                  '{"isRealPerson":true,"isRealisticStyle":true,"sceneSummary":"single person indoors","visibleActions":["talking to camera"],"containsProduct":false,"containsBaby":false,"containsTextOverlay":true,"isAiGenerated":false,"matchedTerms":["pregnant"],"evidenceSources":["caption"]}',
+              },
+            },
+          ],
+        }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        },
+      )
+    }) as typeof fetch
+
+    const result = await runAiAnalysis({
+      mode: 'local',
+      video: {
+        platformVideoId: '123',
+        url: 'https://www.tiktok.com/@demo/video/123',
+        authorHandle: 'demo',
+        caption: 'pregnant update',
+        durationSeconds: 12,
+        publishTimestamp: null,
+      },
+      analysisProfile: {
+        id: 'profile-repair',
+        name: 'Loose schema',
+        description: '',
+        promptInstructions: 'Return a short result.',
+        jsonSchemaHint: '{"short":"ok"}',
+        acceptanceNotes: '',
+        isDefault: false,
+      },
+      frames: [],
+    })
+
+    global.fetch = originalFetch
+    process.env.TKCCLTO_LOCAL_AI_ENDPOINT = previousEndpoint
+    process.env.TKCCLTO_LOCAL_AI_MODEL = previousModel
+
+    assert.equal(result.analysisStatus, 'completed')
+    assert.equal(result.isAiGenerated, false)
+  })
 })
 
 
@@ -627,6 +772,74 @@ describe('probeAiProvider', () => {
     assert.equal(result.success, true)
     assert.equal(result.visionSupported, true)
     assert.equal(result.resolvedEndpoint, 'https://example.com/v1/chat/completions')
+  })
+})
+
+describe('probeAiProviderConnectivity', () => {
+  it('uses a lightweight text-only request for local connectivity', async () => {
+    const previousEndpoint = process.env.TKCCLTO_LOCAL_AI_ENDPOINT
+    const previousModel = process.env.TKCCLTO_LOCAL_AI_MODEL
+    process.env.TKCCLTO_LOCAL_AI_ENDPOINT = 'http://localhost:9999/v1'
+    process.env.TKCCLTO_LOCAL_AI_MODEL = 'text-model'
+
+    const originalFetch = global.fetch
+    global.fetch = mock.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      assert.equal(String(input), 'http://localhost:9999/v1/chat/completions')
+      const requestBody = JSON.parse(String(init?.body ?? '{}'))
+      assert.equal(requestBody.max_tokens, 24)
+      assert.deepEqual(requestBody.response_format, { type: 'json_object' })
+      assert.doesNotMatch(JSON.stringify(requestBody), /image_url/)
+
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: '{"reachable":true}',
+              },
+            },
+          ],
+        }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        },
+      )
+    }) as typeof fetch
+
+    const result = await probeAiProviderConnectivity('local')
+
+    global.fetch = originalFetch
+    process.env.TKCCLTO_LOCAL_AI_ENDPOINT = previousEndpoint
+    process.env.TKCCLTO_LOCAL_AI_MODEL = previousModel
+
+    assert.equal(result.success, true)
+    assert.equal(result.providerMode, 'local')
+    assert.equal(result.visionSupported, null)
+    assert.equal(result.resolvedEndpoint, 'http://localhost:9999/v1/chat/completions')
+  })
+
+  it('reports non-2xx connectivity responses without running a vision probe', async () => {
+    const previousEndpoint = process.env.TKCCLTO_CLOUD_AI_ENDPOINT
+    const previousModel = process.env.TKCCLTO_CLOUD_AI_MODEL
+    process.env.TKCCLTO_CLOUD_AI_ENDPOINT = 'https://example.com/v1'
+    process.env.TKCCLTO_CLOUD_AI_MODEL = 'text-model'
+
+    const originalFetch = global.fetch
+    global.fetch = mock.fn(async () => {
+      return new Response('bad key', { status: 401 })
+    }) as typeof fetch
+
+    const result = await probeAiProviderConnectivity('cloud')
+
+    global.fetch = originalFetch
+    process.env.TKCCLTO_CLOUD_AI_ENDPOINT = previousEndpoint
+    process.env.TKCCLTO_CLOUD_AI_MODEL = previousModel
+
+    assert.equal(result.success, false)
+    assert.equal(result.visionSupported, null)
+    assert.match(result.detail, /HTTP 401|连通性请求返回/)
+    assert.equal(result.rawPreview, 'bad key')
   })
 })
 

@@ -17,6 +17,9 @@ function makeRun(overrides: Partial<CrawlSession> = {}): CrawlSession {
     presetId: 'preset-1',
     sessionProfileName: 'Session',
     presetName: 'Preset',
+    analysisProfileId: null,
+    analysisProfileName: null,
+    analysisProfileSnapshotJson: null,
     keywordText: 'pregnancy',
     approvedCountTarget: 20,
     collectedCountLimit: 100,
@@ -47,6 +50,9 @@ function makeTask(overrides: Partial<SourcingTask> = {}): SourcingTask {
     presetId: 'preset-1',
     sessionProfileName: 'Session',
     presetName: 'Preset',
+    analysisProfileId: null,
+    analysisProfileName: null,
+    analysisProfileSnapshotJson: null,
     keywordText: 'pregnancy',
     approvedCountTarget: 20,
     collectedCountLimit: 100,
@@ -183,5 +189,57 @@ describe('buildRunStatusSummary', () => {
     assert.equal(awaitingCapture.currentStage, 'awaiting_manual_capture')
     assert.equal(paused.currentStage, 'paused')
     assert.equal(running.currentStage, 'running')
+  })
+
+  it('surfaces unrecovered video playback as a distinct danger issue', () => {
+    const eventCounts: CrawlSessionEventCount[] = [
+      {
+        eventType: 'video_playback_unrecovered',
+        count: 1,
+        latestMessage: 'Video playback did not recover after bounded click attempts.',
+        latestCreatedAt: '2026-04-23T09:10:00.000Z',
+      },
+    ]
+    const summary = buildRunStatusSummary({
+      crawlSession: makeRun({
+        status: 'paused',
+        progressNote: 'Video playback did not recover.',
+        lastErrorText: 'Video playback did not recover after bounded click attempts.',
+        finishedAt: null,
+      }),
+      sourcingTask: makeTask({ status: 'active' }),
+      recentEvents: [makeEvent('video_playback_unrecovered', 10)],
+      eventCounts,
+    })
+
+    assert.equal(summary.currentStage, 'paused')
+    assert.equal(summary.healthLevel, 'danger')
+    assert.equal(
+      summary.issueFlags.some((issue) => issue.code === 'video_playback_unrecovered'),
+      true,
+    )
+    assert.equal(summary.blockingReason, 'Video playback did not recover after bounded click attempts.')
+  })
+
+  it('counts duplicate skipped events without turning the run summary into an error', () => {
+    const eventCounts: CrawlSessionEventCount[] = [
+      {
+        eventType: 'duplicate_video_skipped',
+        count: 3,
+        latestMessage: 'Skipped duplicate video 123; candidate existing is already ready_for_review.',
+        latestCreatedAt: '2026-04-23T09:10:00.000Z',
+      },
+    ]
+    const summary = buildRunStatusSummary({
+      crawlSession: makeRun({ status: 'running', finishedAt: null }),
+      sourcingTask: makeTask({ status: 'active' }),
+      recentEvents: [makeEvent('duplicate_video_skipped', 10)],
+      eventCounts,
+    })
+
+    assert.equal(summary.currentStage, 'collecting')
+    assert.equal(summary.healthLevel, 'info')
+    assert.equal(summary.milestones.duplicateVideoSkipped, 3)
+    assert.equal(summary.milestoneFlags.passedVideoStabilityGate, true)
   })
 })

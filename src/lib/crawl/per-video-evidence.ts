@@ -11,6 +11,7 @@ import {
 import { captureKeyFrames, capturePageContext, type CapturedFrameRecord } from '@/lib/tiktok/frame-capture'
 import type {
   AiProviderMode,
+  AnalysisProfileSnapshot,
   CandidateWorkflowState,
   CrawlSessionEventData,
   VideoAccessState,
@@ -49,6 +50,7 @@ export interface PerVideoEvidenceInput {
   aiProviderMode: AiProviderMode
   requireAi: boolean
   keywordContext?: string | null
+  analysisProfile?: AnalysisProfileSnapshot | null
 }
 
 export interface PerVideoEvidenceResult {
@@ -207,6 +209,7 @@ function saveAnalysis(
   input: {
   videoId: string
   snapshotId: string
+  analysisProfile: AnalysisProfileSnapshot | null | undefined
   aiResult: AiAnalysisExecutionResult
   derived: Pick<
     PerVideoEvidenceResult,
@@ -220,6 +223,9 @@ function saveAnalysis(
     providerMode: input.aiResult.providerMode,
     providerLabel: input.aiResult.providerLabel,
     analysisStatus: input.aiResult.analysisStatus,
+    analysisProfileId: input.analysisProfile?.id ?? null,
+    analysisProfileName: input.analysisProfile?.name ?? null,
+    analysisProfileSnapshotJson: input.analysisProfile ? JSON.stringify(input.analysisProfile) : null,
     isRealPerson: input.aiResult.isRealPerson,
     isRealisticStyle: input.aiResult.isRealisticStyle,
     sceneSummary: input.aiResult.sceneSummary,
@@ -549,6 +555,7 @@ export async function processPerVideoEvidence(
 
     const aiResult = await deps.runAiAnalysis({
       mode: input.aiProviderMode,
+      analysisProfile: input.analysisProfile ?? null,
       video: {
         platformVideoId: input.video.platformVideoId,
         url: input.video.url,
@@ -576,6 +583,7 @@ export async function processPerVideoEvidence(
       saveAnalysis(deps, {
         videoId: input.videoId,
         snapshotId: input.snapshotId,
+        analysisProfile: input.analysisProfile,
         aiResult,
         derived: retryResult,
       })
@@ -635,6 +643,7 @@ export async function processPerVideoEvidence(
       saveAnalysis(deps, {
         videoId: input.videoId,
         snapshotId: input.snapshotId,
+        analysisProfile: input.analysisProfile,
         aiResult,
         derived: successDecision,
       })

@@ -4,6 +4,17 @@ import { DatabaseSync } from 'node:sqlite'
 
 let database: DatabaseSync | null = null
 
+export const DEFAULT_ANALYSIS_PROFILE_ID = 'analysis-profile-default-real-footage'
+const DEFAULT_ANALYSIS_PROFILE_NAME = '默认真人素材判断 / Default Real-Footage Review'
+const DEFAULT_ANALYSIS_PROFILE_DESCRIPTION =
+  '保守判断，不从外貌推断敏感状态。优先 caption、OCR、画面内文字和直接可见证据。keyword 只是任务意图，不是证据本身。输出固定 JSON 字段。'
+const DEFAULT_ANALYSIS_PROFILE_PROMPT_INSTRUCTIONS =
+  'Use conservative evidence standards. Do not infer sensitive personal states from body shape or appearance alone. Prioritize caption text, OCR text, on-screen text, and directly visible scene evidence. Treat keyword context as operator intent only, not as evidence.'
+const DEFAULT_ANALYSIS_PROFILE_JSON_SCHEMA_HINT =
+  '{"requiredKeys":["isRealPerson","isRealisticStyle","sceneSummary","visibleActions","containsProduct","containsBaby","containsTextOverlay","isAiGenerated","matchedTerms","evidenceSources"]}'
+const DEFAULT_ANALYSIS_PROFILE_ACCEPTANCE_NOTES =
+  'Return the fixed JSON keys only. Keep matchedTerms grounded in direct evidence. Use null or [] when evidence is weak, mixed, or missing.'
+
 function ensureColumn(db: DatabaseSync, tableName: string, columnName: string, columnSql: string) {
   const columns = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name: string }>
   const hasColumn = columns.some((column) => column.name === columnName)
@@ -54,6 +65,20 @@ function createSchema(db: DatabaseSync) {
       ai_provider_mode TEXT NOT NULL,
       capture_comments INTEGER NOT NULL DEFAULT 1,
       comments_limit INTEGER NOT NULL DEFAULT 3,
+      analysis_profile_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS analysis_profiles (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      prompt_instructions TEXT NOT NULL DEFAULT '',
+      json_schema_hint TEXT NOT NULL DEFAULT '',
+      acceptance_notes TEXT NOT NULL DEFAULT '',
+      is_default INTEGER NOT NULL DEFAULT 0,
+      hidden_in_ui INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -77,6 +102,9 @@ function createSchema(db: DatabaseSync) {
       id TEXT PRIMARY KEY,
       session_profile_id TEXT,
       preset_id TEXT,
+      analysis_profile_id TEXT,
+      analysis_profile_name TEXT,
+      analysis_profile_snapshot_json TEXT,
       name TEXT NOT NULL,
       keyword_text TEXT NOT NULL,
       approved_count_target INTEGER NOT NULL,
@@ -105,6 +133,9 @@ function createSchema(db: DatabaseSync) {
       sourcing_task_id TEXT,
       session_profile_id TEXT,
       preset_id TEXT,
+      analysis_profile_id TEXT,
+      analysis_profile_name TEXT,
+      analysis_profile_snapshot_json TEXT,
       keyword_text TEXT NOT NULL,
       target_new_videos INTEGER NOT NULL,
       approved_count_target INTEGER NOT NULL DEFAULT 20,
@@ -227,6 +258,9 @@ function createSchema(db: DatabaseSync) {
       provider_mode TEXT NOT NULL,
       provider_label TEXT,
       analysis_status TEXT NOT NULL,
+      analysis_profile_id TEXT,
+      analysis_profile_name TEXT,
+      analysis_profile_snapshot_json TEXT,
       is_real_person INTEGER,
       is_realistic_style INTEGER,
       scene_summary TEXT,
@@ -279,6 +313,7 @@ function createSchema(db: DatabaseSync) {
   ensureColumn(db, 'task_presets', 'hidden_in_ui', 'hidden_in_ui INTEGER NOT NULL DEFAULT 0')
   ensureColumn(db, 'task_presets', 'approved_count_target', 'approved_count_target INTEGER NOT NULL DEFAULT 20')
   ensureColumn(db, 'task_presets', 'collected_count_limit', 'collected_count_limit INTEGER NOT NULL DEFAULT 100')
+  ensureColumn(db, 'task_presets', 'analysis_profile_id', 'analysis_profile_id TEXT')
   ensureColumn(db, 'crawl_sessions', 'sourcing_task_id', 'sourcing_task_id TEXT')
   ensureColumn(db, 'crawl_sessions', 'approved_count_target', 'approved_count_target INTEGER NOT NULL DEFAULT 20')
   ensureColumn(db, 'crawl_sessions', 'collected_count_limit', 'collected_count_limit INTEGER NOT NULL DEFAULT 100')
@@ -287,10 +322,19 @@ function createSchema(db: DatabaseSync) {
   ensureColumn(db, 'crawl_sessions', 'hidden_in_ui', 'hidden_in_ui INTEGER NOT NULL DEFAULT 0')
   ensureColumn(db, 'crawl_sessions', 'progress_note', 'progress_note TEXT')
   ensureColumn(db, 'crawl_sessions', 'last_error_text', 'last_error_text TEXT')
+  ensureColumn(db, 'crawl_sessions', 'analysis_profile_id', 'analysis_profile_id TEXT')
+  ensureColumn(db, 'crawl_sessions', 'analysis_profile_name', 'analysis_profile_name TEXT')
+  ensureColumn(db, 'crawl_sessions', 'analysis_profile_snapshot_json', 'analysis_profile_snapshot_json TEXT')
   ensureColumn(db, 'crawl_session_events', 'event_data_json', 'event_data_json TEXT')
   ensureColumn(db, 'sourcing_tasks', 'hidden_in_ui', 'hidden_in_ui INTEGER NOT NULL DEFAULT 0')
+  ensureColumn(db, 'sourcing_tasks', 'analysis_profile_id', 'analysis_profile_id TEXT')
+  ensureColumn(db, 'sourcing_tasks', 'analysis_profile_name', 'analysis_profile_name TEXT')
+  ensureColumn(db, 'sourcing_tasks', 'analysis_profile_snapshot_json', 'analysis_profile_snapshot_json TEXT')
   ensureColumn(db, 'ai_analyses', 'failure_reason', 'failure_reason TEXT')
   ensureColumn(db, 'ai_analyses', 'is_ai_generated', 'is_ai_generated INTEGER')
+  ensureColumn(db, 'ai_analyses', 'analysis_profile_id', 'analysis_profile_id TEXT')
+  ensureColumn(db, 'ai_analyses', 'analysis_profile_name', 'analysis_profile_name TEXT')
+  ensureColumn(db, 'ai_analyses', 'analysis_profile_snapshot_json', 'analysis_profile_snapshot_json TEXT')
   ensureColumn(db, 'frame_captures', 'capture_scope', "capture_scope TEXT NOT NULL DEFAULT 'video_frame'")
   ensureColumn(db, 'frame_captures', 'capture_status', "capture_status TEXT NOT NULL DEFAULT 'failed'")
   ensureColumn(db, 'frame_captures', 'capture_method', 'capture_method TEXT')
@@ -389,6 +433,54 @@ function ensureDefaultPreset(db: DatabaseSync) {
     )
 }
 
+function ensureDefaultAnalysisProfile(db: DatabaseSync) {
+  const now = new Date().toISOString()
+  const existingById = db
+    .prepare('SELECT id FROM analysis_profiles WHERE id = ? LIMIT 1')
+    .get(DEFAULT_ANALYSIS_PROFILE_ID) as { id?: string } | undefined
+
+  if (!existingById) {
+    db.prepare(`
+      INSERT INTO analysis_profiles (
+        id,
+        name,
+        description,
+        prompt_instructions,
+        json_schema_hint,
+        acceptance_notes,
+        is_default,
+        hidden_in_ui,
+        created_at,
+        updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      DEFAULT_ANALYSIS_PROFILE_ID,
+      DEFAULT_ANALYSIS_PROFILE_NAME,
+      DEFAULT_ANALYSIS_PROFILE_DESCRIPTION,
+      DEFAULT_ANALYSIS_PROFILE_PROMPT_INSTRUCTIONS,
+      DEFAULT_ANALYSIS_PROFILE_JSON_SCHEMA_HINT,
+      DEFAULT_ANALYSIS_PROFILE_ACCEPTANCE_NOTES,
+      1,
+      0,
+      now,
+      now,
+    )
+  }
+
+  db.prepare(`
+    UPDATE analysis_profiles
+    SET
+      is_default = CASE WHEN id = ? THEN 1 ELSE 0 END,
+      hidden_in_ui = CASE WHEN id = ? THEN 0 ELSE hidden_in_ui END,
+      updated_at = CASE WHEN id = ? THEN ? ELSE updated_at END
+  `).run(
+    DEFAULT_ANALYSIS_PROFILE_ID,
+    DEFAULT_ANALYSIS_PROFILE_ID,
+    DEFAULT_ANALYSIS_PROFILE_ID,
+    now,
+  )
+}
+
 export function getDb() {
   if (!database) {
     const dataDirectory = join(process.cwd(), '.data')
@@ -400,6 +492,7 @@ export function getDb() {
     database.exec('PRAGMA busy_timeout = 5000;')
     createSchema(database)
     ensureDefaultPreset(database)
+    ensureDefaultAnalysisProfile(database)
   }
 
   normalizeLegacyUiContent(database)

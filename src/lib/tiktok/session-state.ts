@@ -17,6 +17,11 @@ export interface TikTokSessionStateSample {
   hasBlockingDialog: boolean
   hasNextControl: boolean
   videoReadyState: number | null
+  videoPaused: boolean | null
+  videoCurrentTime: number | null
+  videoDuration: number | null
+  videoNetworkState: number | null
+  hasVisiblePlayButton: boolean
 }
 
 export interface InferredTikTokSessionState {
@@ -48,6 +53,8 @@ export interface TikTokPlaybackStabilityAssessment {
     | 'blocking_overlay'
     | 'video_element_missing'
     | 'video_not_buffered'
+    | 'video_paused'
+    | 'video_time_stalled'
     | 'ready'
 }
 
@@ -267,6 +274,10 @@ export function assessTikTokPlaybackStability(input: {
   inferredState: InferredTikTokSessionState
   sample: TikTokSessionStateSample
   platformVideoId: string | null
+  previousPlaybackSample?: {
+    platformVideoId: string | null
+    videoCurrentTime: number | null
+  } | null
 }): TikTokPlaybackStabilityAssessment {
   const { inferredState, sample, platformVideoId } = input
 
@@ -309,6 +320,27 @@ export function assessTikTokPlaybackStability(input: {
     return {
       ready: false,
       reason: 'video_not_buffered',
+    }
+  }
+
+  if (sample.videoPaused === true) {
+    return {
+      ready: false,
+      reason: 'video_paused',
+    }
+  }
+
+  if (
+    input.previousPlaybackSample?.platformVideoId === platformVideoId &&
+    typeof input.previousPlaybackSample.videoCurrentTime === 'number' &&
+    typeof sample.videoCurrentTime === 'number' &&
+    Number.isFinite(input.previousPlaybackSample.videoCurrentTime) &&
+    Number.isFinite(sample.videoCurrentTime) &&
+    Math.abs(input.previousPlaybackSample.videoCurrentTime - sample.videoCurrentTime) < 0.05
+  ) {
+    return {
+      ready: false,
+      reason: 'video_time_stalled',
     }
   }
 
@@ -406,7 +438,21 @@ export function isTikTokBlockingDialogForRun(input: {
 
 export async function collectTikTokSessionStateSample(page: Page): Promise<TikTokSessionStateSample> {
   const currentUrl = page.url()
-  const [pageText, pageTitle, readyState, hasSearchInput, hasSearchResults, hasSearchTabs, hasPlaybackContainer, hasVideoElement, hasPasswordInput, dialogs, hasNextControl, videoReadyState] = await Promise.all([
+  const [
+    pageText,
+    pageTitle,
+    readyState,
+    hasSearchInput,
+    hasSearchResults,
+    hasSearchTabs,
+    hasPlaybackContainer,
+    hasVideoElement,
+    hasPasswordInput,
+    dialogs,
+    hasNextControl,
+    videoState,
+    hasVisiblePlayButton,
+  ] = await Promise.all([
     page.locator('body').innerText().catch(() => ''),
     page.title().catch(() => ''),
     page.evaluate(() => document.readyState).catch(() => 'loading'),
@@ -425,9 +471,16 @@ export async function collectTikTokSessionStateSample(page: Page): Promise<TikTo
           return null
         }
 
-        return Number.isFinite(video.readyState) ? video.readyState : null
+        return {
+          readyState: Number.isFinite(video.readyState) ? video.readyState : null,
+          paused: typeof video.paused === 'boolean' ? video.paused : null,
+          currentTime: Number.isFinite(video.currentTime) ? video.currentTime : null,
+          duration: Number.isFinite(video.duration) ? video.duration : null,
+          networkState: Number.isFinite(video.networkState) ? video.networkState : null,
+        }
       })
       .catch(() => null),
+    hasVisibleElement(page, 'button[aria-label*="Play"], button[aria-label*="play"], button[aria-label*="播放"], [data-e2e*="play"]'),
   ])
 
   const normalizedDialogs = dialogs.map((value) => ({
@@ -455,6 +508,11 @@ export async function collectTikTokSessionStateSample(page: Page): Promise<TikTo
     hasLoginDialog,
     hasBlockingDialog,
     hasNextControl,
-    videoReadyState,
+    videoReadyState: videoState?.readyState ?? null,
+    videoPaused: videoState?.paused ?? null,
+    videoCurrentTime: videoState?.currentTime ?? null,
+    videoDuration: videoState?.duration ?? null,
+    videoNetworkState: videoState?.networkState ?? null,
+    hasVisiblePlayButton,
   }
 }

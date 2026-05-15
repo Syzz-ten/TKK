@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
 import { createElement } from 'react'
@@ -12,6 +14,12 @@ import {
 } from '../src/lib/runtime/tasks-workbench'
 import type { CrawlSession, SourcingTask } from '../src/lib/types'
 
+const root = process.cwd()
+
+function readProjectFile(path: string) {
+  return readFileSync(join(root, path), 'utf8')
+}
+
 function makeRun(overrides: Partial<CrawlSession> = {}): CrawlSession {
   return {
     id: 'run-1',
@@ -21,6 +29,9 @@ function makeRun(overrides: Partial<CrawlSession> = {}): CrawlSession {
     presetId: 'preset-1',
     sessionProfileName: 'Session',
     presetName: 'Preset',
+    analysisProfileId: null,
+    analysisProfileName: null,
+    analysisProfileSnapshotJson: null,
     keywordText: 'pregnancy',
     approvedCountTarget: 20,
     collectedCountLimit: 100,
@@ -51,6 +62,9 @@ function makeTask(overrides: Partial<SourcingTask> = {}): SourcingTask {
     presetId: 'preset-1',
     sessionProfileName: 'Session',
     presetName: 'Preset',
+    analysisProfileId: null,
+    analysisProfileName: null,
+    analysisProfileSnapshotJson: null,
     keywordText: 'pregnancy',
     approvedCountTarget: 20,
     collectedCountLimit: 100,
@@ -245,5 +259,92 @@ describe('TasksWorkbenchShell', () => {
       assert.match(html, new RegExp(`data-testid="${testId}"`))
     }
     assert.match(htmlWithEventStream, new RegExp(eventStreamHook))
+  })
+
+  it('keeps the main and evidence columns stretched with evidence scrolling inside the panel', () => {
+    const css = readProjectFile('src/app/globals.css')
+
+    assert.match(css, /\.tasks-workbench-grid \{[\s\S]*align-items: stretch;/)
+    assert.match(css, /\.tasks-workbench-main-panel,[\s\S]*\.tasks-workbench-evidence-panel \{[\s\S]*display: grid;/)
+    assert.match(css, /\.tasks-workbench-evidence-stack \{[\s\S]*grid-template-rows: auto auto minmax\(0, 1fr\);/)
+    assert.match(css, /\.tasks-workbench-evidence-panel \.tasks-workbench-scroll-panel \{[\s\S]*max-height: none;/)
+  })
+})
+
+describe('tasks controls hierarchy', () => {
+  it('keeps analysis profile management as a top-level collapsed controls entry', () => {
+    const page = readProjectFile('src/app/tasks/page.tsx')
+    const controlsStart = page.indexOf('controlsPanel={')
+    const controlsEnd = page.indexOf('runListPanel={', controlsStart)
+    const controlsBlock = page.slice(controlsStart, controlsEnd)
+    const startSettingsStart = controlsBlock.indexOf('tasks-workbench-start-settings')
+    const profileManagerStart = controlsBlock.indexOf('tasks-workbench-profile-manager')
+
+    assert.match(controlsBlock, /展开启动参数与预设配置|Expand start parameters and preset settings/)
+    assert.notEqual(startSettingsStart, -1, 'start settings details should be present')
+    assert.notEqual(profileManagerStart, -1, 'profile manager details should be present')
+    assert.ok(
+      profileManagerStart > startSettingsStart,
+      'profile manager should be a sibling after the start-settings details, not nested inside it',
+    )
+
+    const startSettingsBlock = controlsBlock.slice(startSettingsStart, profileManagerStart)
+    assert.doesNotMatch(startSettingsBlock, /ANALYSIS_PROFILE_MANAGER_LABELS/)
+    assert.match(controlsBlock.slice(profileManagerStart), /<summary>\{ANALYSIS_PROFILE_MANAGER_LABELS\[locale\]\}<\/summary>/)
+  })
+})
+
+describe('tasks page monitoring copy and evidence empty state', () => {
+  it('uses approval target and collection progress labels without changing counters', () => {
+    const page = readProjectFile('src/app/tasks/page.tsx')
+
+    assert.match(page, /'通过目标'/)
+    assert.match(page, /'Approval target'/)
+    assert.match(page, /'采集进度'/)
+    assert.match(page, /'Collection progress'/)
+    assert.match(page, /focusedSourcingTask\.approvedCount/)
+    assert.match(page, /focusedSourcingTask\.approvedCountTarget/)
+    assert.match(page, /focusedCrawlSession\.collectedCount/)
+    assert.match(page, /focusedCrawlSession\.collectedCountLimit/)
+  })
+
+  it('renders a compact current-run evidence state when no anchor is available', () => {
+    const page = readProjectFile('src/app/tasks/page.tsx')
+
+    assert.match(page, /data-testid="tasks-evidence-empty-state-card"/)
+    assert.match(page, /evidenceSelection\.anchor && evidenceSelection\.status !== 'no_data'/)
+    assert.match(page, /focusedMilestones\.capturedFrames/)
+    assert.match(page, /focusedMilestones\.ocrCompleted/)
+    assert.match(page, /focusedMilestones\.analysisCompleted/)
+    assert.match(page, /evidenceSelection\.selectionReason/)
+    assert.match(page, /current state|当前状态|当前证据状态/)
+  })
+
+  it('renders the paused AI recovery card from reason buckets with collapsed raw error details', () => {
+    const page = readProjectFile('src/app/tasks/page.tsx')
+
+    assert.match(page, /当前任务已暂停/)
+    assert.match(page, /invalid_json|provider_unavailable|timeout|analysis_failed/)
+    assert.match(page, /AI 返回内容不是有效 JSON/)
+    assert.match(page, /AI 服务不可用/)
+    assert.match(page, /AI 分析超时/)
+    assert.match(page, /当前 AI 服务没有返回系统可解析的结果，所以这条视频不能进入待复核/)
+    assert.match(page, /当前判断依据|Analysis profile/)
+    assert.match(page, /<details[\s\S]*原始|<details[\s\S]*raw/i)
+  })
+
+  it('renders video playback recovery copy separately from AI invalid JSON recovery', () => {
+    const page = readProjectFile('src/app/tasks/page.tsx')
+
+    assert.match(page, /video_playback_unrecovered/)
+    assert.match(page, /视频播放未恢复|Video playback was not recovered/)
+    assert.match(page, /这不是 AI 返回 JSON 失败/)
+    assert.match(page, /我已恢复播放，继续此任务|I restored playback, continue this task/)
+
+    const videoRecoveryIndex = page.indexOf('video_playback_unrecovered')
+    const aiJsonExplanationIndex = page.indexOf('当前 AI 服务没有返回系统可解析的结果')
+    assert.ok(videoRecoveryIndex >= 0)
+    assert.ok(aiJsonExplanationIndex >= 0)
+    assert.notEqual(videoRecoveryIndex, aiJsonExplanationIndex)
   })
 })

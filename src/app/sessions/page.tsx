@@ -10,6 +10,7 @@ import { getDictionary, getStatusLabel } from '@/lib/i18n'
 import { getCurrentLocale } from '@/lib/i18n.server'
 import { listSessionProfiles } from '@/lib/repository'
 import { PendingSubmitButton } from '@/components/pending-submit-button'
+import { SessionsAutoRefresh } from '@/app/sessions/auto-refresh'
 import { localizeSessionMessage, localizeSessionName, localizeSessionNote } from '@/lib/ui-labels'
 
 export const dynamic = 'force-dynamic'
@@ -72,6 +73,100 @@ function getSessionsActionErrorNotice(code: string, locale: 'zh-CN' | 'en') {
   return notices[code] ?? null
 }
 
+export function getSessionStateMessage(
+  session: ReturnType<typeof listSessionProfiles>[number],
+  locale: 'zh-CN' | 'en',
+) {
+  const localizedMessage = localizeSessionMessage(session.loginStateMessage, locale)
+  const stateCheckDetails = new Set(['state_checking', 'attach_failed', 'page_not_stable', 'navigation_error'])
+  const shouldUseSemanticMessage =
+    (session.loginStateDetail !== null && stateCheckDetails.has(session.loginStateDetail)) ||
+    session.loginState === 'uncertain'
+  const shouldPreferRawMessage =
+    Boolean(localizedMessage) &&
+    !shouldUseSemanticMessage
+
+  if (shouldPreferRawMessage) {
+    return localizedMessage
+  }
+
+  const withDiagnostic = (message: string) => {
+    if (!localizedMessage) {
+      return message
+    }
+
+    return locale === 'zh-CN'
+      ? `${message} 状态摘要：${localizedMessage}`
+      : `${message} State detail: ${localizedMessage}`
+  }
+
+  if (locale === 'zh-CN') {
+    if (session.loginStateDetail === 'state_checking') {
+      return withDiagnostic('正在检查这个保存的浏览器档案是否仍可打开 TikTok 并继续执行搜索或播放。')
+    }
+    if (session.loginStateDetail === 'attach_failed') {
+      return withDiagnostic('检查 worker 没有成功接管浏览器。请确认浏览器窗口没有卡住，再重试刷新状态。')
+    }
+    if (session.loginStateDetail === 'page_not_stable') {
+      return withDiagnostic(
+        '检查窗口已经打开，但页面没有稳定到可判断状态。请稍后再刷新，或重新打开并登录。',
+      )
+    }
+    if (session.loginStateDetail === 'navigation_error') {
+      return withDiagnostic('worker 启动或导航失败。请查看状态信息后重试刷新状态。')
+    }
+    if (session.loginState === 'uncertain') {
+      return withDiagnostic('登录状态未确认可用。请重新打开并登录，或切到 TikTok 搜索/播放页后再次刷新状态。')
+    }
+
+    if (session.loginState === 'checking') {
+      return withDiagnostic('正在检查这个保存的浏览器档案是否仍可打开 TikTok 并继续执行搜索或播放。')
+    }
+    if (session.loginState === 'ready') {
+      return '这个会话最近一次检查结果可用，可以继续复用。'
+    }
+    if (session.loginState === 'login_required' || session.loginState === 'expired') {
+      return '这个会话需要重新登录。请点击“重新打开并登录”，完成后再刷新状态。'
+    }
+    return '尚未检测到登录有效性。'
+  }
+
+  if (session.loginStateDetail === 'state_checking') {
+    return withDiagnostic('Checking whether this saved browser profile can still open TikTok and continue search or playback.')
+  }
+  if (session.loginStateDetail === 'attach_failed') {
+    return withDiagnostic('The check worker could not attach to the browser. Confirm the browser is not stuck, then refresh again.')
+  }
+  if (session.loginStateDetail === 'page_not_stable') {
+    return withDiagnostic(
+      'The check window opened, but the page did not stabilize into a clear state yet.',
+    )
+  }
+  if (session.loginStateDetail === 'navigation_error') {
+    return withDiagnostic('The worker failed to launch or navigate. Review the state message and retry refresh.')
+  }
+  if (session.loginState === 'uncertain') {
+    return withDiagnostic(
+      'The login state is not yet confirmed usable. Reopen and log in again, or switch to a TikTok search/playback page and refresh status.',
+    )
+  }
+
+  if (session.loginState === 'checking') {
+    return withDiagnostic('Checking whether this saved browser profile can still open TikTok and continue search or playback.')
+  }
+  if (session.loginState === 'ready') {
+    return 'This session was recently checked as usable and can be reused.'
+  }
+  if (session.loginState === 'login_required' || session.loginState === 'expired') {
+    return 'This session needs login again. Reopen it, finish login, then refresh status.'
+  }
+  return 'Login validity has not been checked yet.'
+}
+
+function isSessionStateCheckInProgress(session: ReturnType<typeof listSessionProfiles>[number]) {
+  return session.loginState === 'checking' && session.loginStateDetail === 'state_checking'
+}
+
 export default async function SessionsPage({
   searchParams,
 }: {
@@ -87,9 +182,11 @@ export default async function SessionsPage({
   const actionError = normalizeQueryValue(resolvedSearchParams.actionError)
   const actionErrorNotice = getSessionsActionErrorNotice(actionError, locale)
   const sessions = listSessionProfiles()
+  const hasCheckingSession = sessions.some(isSessionStateCheckInProgress)
 
   return (
     <div className="page-stack">
+      <SessionsAutoRefresh enabled={hasCheckingSession} />
       <section className="page-hero">
         <div>
           <p className="eyebrow">{sessionCopy.eyebrow}</p>
@@ -205,7 +302,7 @@ export default async function SessionsPage({
                   </div>
                   <div style={{ marginTop: 10 }}>
                     <p className="subtle-copy">
-                      {localizeSessionMessage(session.loginStateMessage, locale) || (locale === 'zh-CN' ? '尚未检测到登录有效性。' : 'Login validity has not been checked yet.')}
+                      {getSessionStateMessage(session, locale)}
                     </p>
                     <p className="subtle-copy">
                       {sessionCopy.recommendation}: {session.loginState === 'ready' ? sessionCopy.recommendReuse : sessionCopy.recommendCheckAgain}

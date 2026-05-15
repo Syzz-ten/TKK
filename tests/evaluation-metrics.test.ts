@@ -5,8 +5,10 @@ import {
   getLatestEvaluationStatus,
   matchesEvaluationProviderFilter,
   matchesEvaluationStatusFilter,
+  matchesEvaluationTaskFilter,
   normalizeEvaluationProviderFilter,
   normalizeEvaluationStatusFilter,
+  normalizeEvaluationTaskFilter,
   summarizeEvaluationRows,
 } from '@/lib/domain/evaluation-metrics'
 import type { ReviewVideoRow } from '@/lib/types'
@@ -45,7 +47,7 @@ describe('summarizeEvaluationRows', () => {
   it('counts evaluated, unevaluated, and likely-ai-generated rows', () => {
     const videos = [
       makeVideo({ latestEvaluation: { id: 'e1', videoId: 'video-1', snapshotId: null, aiAnalysisId: null, keywordContext: 'pregnancy', providerMode: 'local', providerLabel: 'local', evaluationStatus: 'accepted', reviewerNote: null, createdAt: '2026-04-03T01:00:00.000Z' } }),
-      makeVideo({ id: 'video-2', platformVideoId: '456', latestEvaluation: { id: 'e2', videoId: 'video-2', snapshotId: null, aiAnalysisId: null, keywordContext: 'pregnancy', providerMode: 'cloud', providerLabel: 'cloud', evaluationStatus: 'rejected', reviewerNote: null, createdAt: '2026-04-03T01:00:00.000Z' }, latestAiAnalysis: { id: 'a1', videoId: 'video-2', snapshotId: null, providerMode: 'cloud', providerLabel: 'cloud', analysisStatus: 'completed', isRealPerson: true, isRealisticStyle: true, sceneSummary: 'scene', visibleActions: [], containsProduct: false, containsBaby: false, containsTextOverlay: true, isAiGenerated: true, matchedTerms: [], evidenceSources: [], rawResultJson: null, failureReason: null, createdAt: '2026-04-03T01:00:00.000Z' } }),
+      makeVideo({ id: 'video-2', platformVideoId: '456', latestEvaluation: { id: 'e2', videoId: 'video-2', snapshotId: null, aiAnalysisId: null, keywordContext: 'pregnancy', providerMode: 'cloud', providerLabel: 'cloud', evaluationStatus: 'rejected', reviewerNote: null, createdAt: '2026-04-03T01:00:00.000Z' }, latestAiAnalysis: { id: 'a1', videoId: 'video-2', snapshotId: null, providerMode: 'cloud', providerLabel: 'cloud', analysisStatus: 'completed', isRealPerson: true, isRealisticStyle: true, sceneSummary: 'scene', visibleActions: [], containsProduct: false, containsBaby: false, containsTextOverlay: true, isAiGenerated: true, matchedTerms: [], evidenceSources: [], rawResultJson: null, failureReason: null, analysisProfileId: null, analysisProfileName: null, analysisProfileSnapshotJson: null, createdAt: '2026-04-03T01:00:00.000Z' } }),
       makeVideo({ id: 'video-3', platformVideoId: '789', latestEvaluation: { id: 'e3', videoId: 'video-3', snapshotId: null, aiAnalysisId: null, keywordContext: 'pregnancy', providerMode: 'local', providerLabel: 'local', evaluationStatus: 'uncertain', reviewerNote: null, createdAt: '2026-04-03T01:00:00.000Z' } }),
       makeVideo({ id: 'video-4', platformVideoId: '999' }),
     ]
@@ -75,7 +77,7 @@ describe('evaluation metric helpers', () => {
   it('matches status and provider filters against a video row', () => {
     const video = makeVideo({
       latestEvaluation: { id: 'e1', videoId: 'video-1', snapshotId: null, aiAnalysisId: null, keywordContext: 'pregnancy', providerMode: 'local', providerLabel: 'local', evaluationStatus: 'accepted', reviewerNote: null, createdAt: '2026-04-03T01:00:00.000Z' },
-      latestAiAnalysis: { id: 'a1', videoId: 'video-1', snapshotId: null, providerMode: 'local', providerLabel: 'local', analysisStatus: 'completed', isRealPerson: true, isRealisticStyle: true, sceneSummary: 'scene', visibleActions: [], containsProduct: false, containsBaby: false, containsTextOverlay: true, isAiGenerated: false, matchedTerms: [], evidenceSources: [], rawResultJson: null, failureReason: null, createdAt: '2026-04-03T01:00:00.000Z' },
+      latestAiAnalysis: { id: 'a1', videoId: 'video-1', snapshotId: null, providerMode: 'local', providerLabel: 'local', analysisStatus: 'completed', isRealPerson: true, isRealisticStyle: true, sceneSummary: 'scene', visibleActions: [], containsProduct: false, containsBaby: false, containsTextOverlay: true, isAiGenerated: false, matchedTerms: [], evidenceSources: [], rawResultJson: null, failureReason: null, analysisProfileId: null, analysisProfileName: null, analysisProfileSnapshotJson: null, createdAt: '2026-04-03T01:00:00.000Z' },
     })
 
     assert.equal(matchesEvaluationStatusFilter(video, 'accepted'), true)
@@ -83,6 +85,35 @@ describe('evaluation metric helpers', () => {
     assert.equal(matchesEvaluationProviderFilter(video, 'local'), true)
     assert.equal(matchesEvaluationProviderFilter(video, 'cloud'), false)
     assert.equal(getLatestEvaluationStatus(video), 'accepted')
+  })
+
+  it('normalizes and matches task ownership filters', () => {
+    const assigned = makeVideo({
+      latestTaskCandidate: {
+        id: 'candidate-1',
+        sourcingTaskId: 'task-1',
+        videoId: 'video-1',
+        latestCrawlSessionId: null,
+        lastSnapshotId: null,
+        workflowState: 'ready_for_review',
+        stateReason: null,
+        lastSeenAt: '2026-04-03T01:00:00.000Z',
+        createdAt: '2026-04-03T01:00:00.000Z',
+        updatedAt: '2026-04-03T01:00:00.000Z',
+      },
+    })
+    const unassigned = makeVideo({ id: 'video-2', platformVideoId: '456' })
+
+    assert.equal(normalizeEvaluationTaskFilter('', new Set(['task-1'])), 'all')
+    assert.equal(normalizeEvaluationTaskFilter('unassigned', new Set(['task-1'])), 'unassigned')
+    assert.equal(normalizeEvaluationTaskFilter('task-1', new Set(['task-1'])), 'task-1')
+    assert.equal(normalizeEvaluationTaskFilter('unknown-task', new Set(['task-1'])), 'all')
+
+    assert.equal(matchesEvaluationTaskFilter(assigned, 'all'), true)
+    assert.equal(matchesEvaluationTaskFilter(assigned, 'task-1'), true)
+    assert.equal(matchesEvaluationTaskFilter(assigned, 'task-2'), false)
+    assert.equal(matchesEvaluationTaskFilter(assigned, 'unassigned'), false)
+    assert.equal(matchesEvaluationTaskFilter(unassigned, 'unassigned'), true)
   })
 })
 

@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { getDb } from '@/lib/db'
+import { DEFAULT_ANALYSIS_PROFILE_ID, getDb } from '@/lib/db'
 import { auditPerVideoEventSequence, getPerVideoAuditKey } from '@/lib/crawl/per-video-event-audit'
+import type { ExistingTaskCandidateLookup } from '@/lib/crawl/continuation-deduplication'
 import { computeGrowthMetrics } from '@/lib/domain/video-metrics'
 import type { CrawlSessionEventCount } from '@/lib/runtime/run-status-summary'
 import type {
+  AnalysisProfile,
+  AnalysisProfileSnapshot,
   AiAnalysisRecord,
   AnalysisEvaluationRecord,
   CandidateWorkflowState,
@@ -84,6 +87,72 @@ function parseJsonArray<T>(
   }
 }
 
+function normalizeProfileText(value: unknown) {
+  return typeof value === 'string' ? value : ''
+}
+
+function parseAnalysisProfileSnapshotJson(value: string | null | undefined): AnalysisProfileSnapshot | null {
+  if (!value) {
+    return null
+  }
+
+  try {
+    const parsed = JSON.parse(value) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null
+    }
+
+    const id = typeof parsed.id === 'string' ? parsed.id : ''
+    const name = typeof parsed.name === 'string' ? parsed.name : ''
+    if (!id || !name) {
+      return null
+    }
+
+    return {
+      id,
+      name,
+      description: normalizeProfileText(parsed.description),
+      promptInstructions: normalizeProfileText(parsed.promptInstructions),
+      jsonSchemaHint: normalizeProfileText(parsed.jsonSchemaHint),
+      acceptanceNotes: normalizeProfileText(parsed.acceptanceNotes),
+      isDefault: parsed.isDefault === true,
+    }
+  } catch {
+    return null
+  }
+}
+
+function serializeAnalysisProfileSnapshot(snapshot: AnalysisProfileSnapshot) {
+  return JSON.stringify(snapshot)
+}
+
+function buildAnalysisProfileSnapshot(profile: AnalysisProfile): AnalysisProfileSnapshot {
+  return {
+    id: profile.id,
+    name: profile.name,
+    description: profile.description,
+    promptInstructions: profile.promptInstructions,
+    jsonSchemaHint: profile.jsonSchemaHint,
+    acceptanceNotes: profile.acceptanceNotes,
+    isDefault: profile.isDefault,
+  }
+}
+
+function parseAnalysisProfileRow(row: Record<string, unknown>): AnalysisProfile {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    description: normalizeProfileText(row.description),
+    promptInstructions: normalizeProfileText(row.prompt_instructions),
+    jsonSchemaHint: normalizeProfileText(row.json_schema_hint),
+    acceptanceNotes: normalizeProfileText(row.acceptance_notes),
+    isDefault: Number(row.is_default ?? 0) === 1,
+    hiddenInUi: Number(row.hidden_in_ui ?? 0) === 1,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  }
+}
+
 function parsePresetRow(row: Record<string, unknown>): TaskPreset {
   return {
     id: String(row.id),
@@ -96,6 +165,8 @@ function parsePresetRow(row: Record<string, unknown>): TaskPreset {
     aiProviderMode: parseAiMode(String(row.ai_provider_mode)),
     captureComments: parseBoolean(Number(row.capture_comments)),
     commentsLimit: Number(row.comments_limit),
+    analysisProfileId: row.analysis_profile_id ? String(row.analysis_profile_id) : null,
+    analysisProfileName: row.analysis_profile_name ? String(row.analysis_profile_name) : null,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   }
@@ -138,6 +209,11 @@ function parseSourcingTaskRow(row: Record<string, unknown>): SourcingTask {
     presetId: row.preset_id ? String(row.preset_id) : null,
     sessionProfileName: row.session_profile_name ? String(row.session_profile_name) : null,
     presetName: row.preset_name ? String(row.preset_name) : null,
+    analysisProfileId: row.analysis_profile_id ? String(row.analysis_profile_id) : null,
+    analysisProfileName: row.analysis_profile_name ? String(row.analysis_profile_name) : null,
+    analysisProfileSnapshotJson: row.analysis_profile_snapshot_json
+      ? String(row.analysis_profile_snapshot_json)
+      : null,
     keywordText: String(row.keyword_text),
     approvedCountTarget: Number(row.approved_count_target),
     collectedCountLimit: Number(row.collected_count_limit),
@@ -182,6 +258,11 @@ function parseCrawlSessionRow(row: Record<string, unknown>): CrawlSession {
     presetId: row.preset_id ? String(row.preset_id) : null,
     sessionProfileName: row.session_profile_name ? String(row.session_profile_name) : null,
     presetName: row.preset_name ? String(row.preset_name) : null,
+    analysisProfileId: row.analysis_profile_id ? String(row.analysis_profile_id) : null,
+    analysisProfileName: row.analysis_profile_name ? String(row.analysis_profile_name) : null,
+    analysisProfileSnapshotJson: row.analysis_profile_snapshot_json
+      ? String(row.analysis_profile_snapshot_json)
+      : null,
     keywordText: String(row.keyword_text),
     approvedCountTarget: Number(row.approved_count_target ?? 20),
     collectedCountLimit: Number(row.collected_count_limit ?? row.target_new_videos ?? 100),
@@ -284,6 +365,11 @@ function parseAiAnalysisRow(row: Record<string, unknown>): AiAnalysisRecord {
     providerMode: String(row.provider_mode) as AiAnalysisRecord['providerMode'],
     providerLabel: row.provider_label ? String(row.provider_label) : null,
     analysisStatus: String(row.analysis_status) as AiAnalysisRecord['analysisStatus'],
+    analysisProfileId: row.analysis_profile_id ? String(row.analysis_profile_id) : null,
+    analysisProfileName: row.analysis_profile_name ? String(row.analysis_profile_name) : null,
+    analysisProfileSnapshotJson: row.analysis_profile_snapshot_json
+      ? String(row.analysis_profile_snapshot_json)
+      : null,
     isRealPerson: row.is_real_person == null ? null : Number(row.is_real_person) === 1,
     isRealisticStyle: row.is_realistic_style == null ? null : Number(row.is_realistic_style) === 1,
     sceneSummary: row.scene_summary ? String(row.scene_summary) : null,
@@ -314,6 +400,236 @@ function parseEvaluationRow(row: Record<string, unknown>): AnalysisEvaluationRec
     evaluationStatus: String(row.evaluation_status) as AnalysisEvaluationRecord['evaluationStatus'],
     reviewerNote: row.reviewer_note ? String(row.reviewer_note) : null,
     createdAt: String(row.created_at),
+  }
+}
+
+export function listAnalysisProfiles() {
+  const db = getDb()
+  const rows = db
+    .prepare(
+      'SELECT * FROM analysis_profiles WHERE COALESCE(hidden_in_ui, 0) = 0 ORDER BY is_default DESC, updated_at DESC',
+    )
+    .all() as Record<string, unknown>[]
+
+  return rows.map(parseAnalysisProfileRow)
+}
+
+export function getAnalysisProfileById(analysisProfileId: string) {
+  const db = getDb()
+  const row = db
+    .prepare('SELECT * FROM analysis_profiles WHERE id = ? LIMIT 1')
+    .get(analysisProfileId) as Record<string, unknown> | undefined
+
+  return row ? parseAnalysisProfileRow(row) : null
+}
+
+export function getDefaultAnalysisProfile() {
+  const db = getDb()
+  const row = db
+    .prepare('SELECT * FROM analysis_profiles WHERE id = ? LIMIT 1')
+    .get(DEFAULT_ANALYSIS_PROFILE_ID) as Record<string, unknown> | undefined
+
+  if (row) {
+    return parseAnalysisProfileRow(row)
+  }
+
+  const fallback = db
+    .prepare('SELECT * FROM analysis_profiles WHERE is_default = 1 LIMIT 1')
+    .get() as Record<string, unknown> | undefined
+  if (!fallback) {
+    throw new Error('No analysis profiles are available.')
+  }
+
+  return parseAnalysisProfileRow(fallback)
+}
+
+export function resolveEffectiveAnalysisProfile(
+  analysisProfileId: string | null | undefined,
+  snapshotJson?: string | null,
+) {
+  const snapshot = parseAnalysisProfileSnapshotJson(snapshotJson ?? null)
+  if (snapshot) {
+    const profile = getAnalysisProfileById(snapshot.id)
+    if (profile) {
+      return {
+        profile,
+        snapshot,
+        snapshotJson: serializeAnalysisProfileSnapshot(snapshot),
+      }
+    }
+
+    return {
+      profile: {
+        ...snapshot,
+        hiddenInUi: false,
+        createdAt: '',
+        updatedAt: '',
+      },
+      snapshot,
+      snapshotJson: serializeAnalysisProfileSnapshot(snapshot),
+    }
+  }
+
+  const profile = analysisProfileId ? getAnalysisProfileById(analysisProfileId) : null
+  const effectiveProfile = profile ?? getDefaultAnalysisProfile()
+  const effectiveSnapshot = buildAnalysisProfileSnapshot(effectiveProfile)
+
+  return {
+    profile: effectiveProfile,
+    snapshot: effectiveSnapshot,
+    snapshotJson: serializeAnalysisProfileSnapshot(effectiveSnapshot),
+  }
+}
+
+export function createAnalysisProfile(input: {
+  name: string
+  description: string
+  promptInstructions: string
+  jsonSchemaHint: string
+  acceptanceNotes: string
+}) {
+  const db = getDb()
+  const id = randomUUID()
+  const now = nowIso()
+
+  db.prepare(`
+    INSERT INTO analysis_profiles (
+      id,
+      name,
+      description,
+      prompt_instructions,
+      json_schema_hint,
+      acceptance_notes,
+      is_default,
+      hidden_in_ui,
+      created_at,
+      updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    input.name.trim(),
+    input.description.trim(),
+    input.promptInstructions.trim(),
+    input.jsonSchemaHint.trim(),
+    input.acceptanceNotes.trim(),
+    0,
+    0,
+    now,
+    now,
+  )
+
+  return getAnalysisProfileById(id)
+}
+
+export function updateAnalysisProfile(input: {
+  analysisProfileId: string
+  name: string
+  description: string
+  promptInstructions: string
+  jsonSchemaHint: string
+  acceptanceNotes: string
+}) {
+  const db = getDb()
+  const now = nowIso()
+
+  db.prepare(`
+    UPDATE analysis_profiles
+    SET
+      name = ?,
+      description = ?,
+      prompt_instructions = ?,
+      json_schema_hint = ?,
+      acceptance_notes = ?,
+      updated_at = ?
+    WHERE id = ?
+  `).run(
+    input.name.trim(),
+    input.description.trim(),
+    input.promptInstructions.trim(),
+    input.jsonSchemaHint.trim(),
+    input.acceptanceNotes.trim(),
+    now,
+    input.analysisProfileId,
+  )
+
+  return getAnalysisProfileById(input.analysisProfileId)
+}
+
+export function hideAnalysisProfile(analysisProfileId: string) {
+  const db = getDb()
+  const profile = getAnalysisProfileById(analysisProfileId)
+  if (!profile) {
+    return
+  }
+
+  if (profile.isDefault) {
+    throw new Error('Cannot hide the default analysis profile.')
+  }
+
+  db.prepare(`
+    UPDATE analysis_profiles
+    SET
+      hidden_in_ui = 1,
+      updated_at = ?
+    WHERE id = ?
+  `).run(nowIso(), analysisProfileId)
+}
+
+function withEffectivePresetProfile(preset: TaskPreset | null) {
+  if (!preset) {
+    return null
+  }
+
+  const resolved = resolveEffectiveAnalysisProfile(preset.analysisProfileId)
+  return {
+    ...preset,
+    analysisProfileId: resolved.profile.id,
+    analysisProfileName: resolved.profile.name,
+  }
+}
+
+function withEffectiveTaskProfile(task: SourcingTask | null) {
+  if (!task) {
+    return null
+  }
+
+  const resolved = resolveEffectiveAnalysisProfile(task.analysisProfileId, task.analysisProfileSnapshotJson)
+  return {
+    ...task,
+    analysisProfileId: resolved.snapshot.id,
+    analysisProfileName: task.analysisProfileName ?? resolved.snapshot.name,
+    analysisProfileSnapshotJson: resolved.snapshotJson,
+  }
+}
+
+function withEffectiveRunProfile(run: CrawlSession | null) {
+  if (!run) {
+    return null
+  }
+
+  const resolved = resolveEffectiveAnalysisProfile(run.analysisProfileId, run.analysisProfileSnapshotJson)
+  return {
+    ...run,
+    analysisProfileId: resolved.snapshot.id,
+    analysisProfileName: run.analysisProfileName ?? resolved.snapshot.name,
+    analysisProfileSnapshotJson: resolved.snapshotJson,
+  }
+}
+
+function withEffectiveAiAnalysisProfile(aiAnalysis: AiAnalysisRecord | null) {
+  if (!aiAnalysis) {
+    return null
+  }
+
+  const resolved = resolveEffectiveAnalysisProfile(
+    aiAnalysis.analysisProfileId,
+    aiAnalysis.analysisProfileSnapshotJson,
+  )
+  return {
+    ...aiAnalysis,
+    analysisProfileId: resolved.snapshot.id,
+    analysisProfileName: aiAnalysis.analysisProfileName ?? resolved.snapshot.name,
+    analysisProfileSnapshotJson: resolved.snapshotJson,
   }
 }
 
@@ -483,21 +799,36 @@ export function hideSessionProfile(sessionId: string) {
 
 export function listTaskPresets() {
   const db = getDb()
-  const rows = db.prepare('SELECT * FROM task_presets WHERE COALESCE(hidden_in_ui, 0) = 0 ORDER BY updated_at DESC').all() as Record<
-    string,
-    unknown
-  >[]
+  const rows = db
+    .prepare(`
+      SELECT
+        task_presets.*,
+        analysis_profiles.name AS analysis_profile_name
+      FROM task_presets
+      LEFT JOIN analysis_profiles ON analysis_profiles.id = task_presets.analysis_profile_id
+      WHERE COALESCE(task_presets.hidden_in_ui, 0) = 0
+      ORDER BY task_presets.updated_at DESC
+    `)
+    .all() as Record<string, unknown>[]
 
-  return rows.map(parsePresetRow)
+  return rows.map((row) => withEffectivePresetProfile(parsePresetRow(row))!)
 }
 
 export function getTaskPresetById(presetId: string) {
   const db = getDb()
-  const row = db.prepare('SELECT * FROM task_presets WHERE id = ? LIMIT 1').get(presetId) as
-    | Record<string, unknown>
-    | undefined
+  const row = db
+    .prepare(`
+      SELECT
+        task_presets.*,
+        analysis_profiles.name AS analysis_profile_name
+      FROM task_presets
+      LEFT JOIN analysis_profiles ON analysis_profiles.id = task_presets.analysis_profile_id
+      WHERE task_presets.id = ?
+      LIMIT 1
+    `)
+    .get(presetId) as Record<string, unknown> | undefined
 
-  return row ? parsePresetRow(row) : null
+  return withEffectivePresetProfile(row ? parsePresetRow(row) : null)
 }
 
 export function createTaskPreset(input: {
@@ -510,6 +841,7 @@ export function createTaskPreset(input: {
   aiProviderMode: TaskPreset['aiProviderMode']
   captureComments: boolean
   commentsLimit: number
+  analysisProfileId?: string | null
 }) {
   const db = getDb()
   const id = randomUUID()
@@ -529,9 +861,10 @@ export function createTaskPreset(input: {
         ai_provider_mode,
         capture_comments,
         comments_limit,
+        analysis_profile_id,
         created_at,
         updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     .run(
       id,
@@ -546,6 +879,7 @@ export function createTaskPreset(input: {
       input.aiProviderMode,
       input.captureComments ? 1 : 0,
       input.commentsLimit,
+      input.analysisProfileId ?? null,
       now,
       now,
     )
@@ -562,6 +896,7 @@ export function updateTaskPreset(input: {
   aiProviderMode: TaskPreset['aiProviderMode']
   captureComments: boolean
   commentsLimit: number
+  analysisProfileId?: string | null
 }) {
   const db = getDb()
   const now = nowIso()
@@ -579,6 +914,7 @@ export function updateTaskPreset(input: {
         ai_provider_mode = ?,
         capture_comments = ?,
         comments_limit = ?,
+        analysis_profile_id = ?,
         updated_at = ?
       WHERE id = ?
     `).run(
@@ -592,6 +928,7 @@ export function updateTaskPreset(input: {
     input.aiProviderMode,
     input.captureComments ? 1 : 0,
     input.commentsLimit,
+    input.analysisProfileId ?? null,
     now,
     input.presetId,
   )
@@ -752,6 +1089,9 @@ export function createSourcingTask(input: {
   keywordText: string
   approvedCountTarget: number
   collectedCountLimit: number
+  analysisProfileId?: string | null
+  analysisProfileName?: string | null
+  analysisProfileSnapshotJson?: string | null
 }) {
   const db = getDb()
   const now = nowIso()
@@ -763,6 +1103,9 @@ export function createSourcingTask(input: {
         id,
         session_profile_id,
         preset_id,
+        analysis_profile_id,
+        analysis_profile_name,
+        analysis_profile_snapshot_json,
         name,
         keyword_text,
         approved_count_target,
@@ -772,11 +1115,14 @@ export function createSourcingTask(input: {
         started_at,
         created_at,
         updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       input.sessionProfileId,
       input.presetId,
+      input.analysisProfileId ?? null,
+      input.analysisProfileName ?? null,
+      input.analysisProfileSnapshotJson ?? null,
       name,
       input.keywordText,
       input.approvedCountTarget,
@@ -805,7 +1151,7 @@ export function getSourcingTaskById(sourcingTaskId: string) {
       LIMIT 1
     `).get(sourcingTaskId) as Record<string, unknown> | undefined
 
-  return row ? parseSourcingTaskRow(row) : null
+  return withEffectiveTaskProfile(row ? parseSourcingTaskRow(row) : null)
 }
 
 export function listSourcingTasks(limit = 10) {
@@ -823,7 +1169,7 @@ export function listSourcingTasks(limit = 10) {
       LIMIT ?
     `).all(limit) as Record<string, unknown>[]
 
-  return rows.map(parseSourcingTaskRow)
+  return rows.map((row) => withEffectiveTaskProfile(parseSourcingTaskRow(row))!)
 }
 
 export function extendSourcingTaskCollectedLimit(input: {
@@ -1176,6 +1522,79 @@ export function listQueuedCandidatesForSourcingTask(sourcingTaskId: string, limi
   }))
 }
 
+export function listEvidenceBacklogCandidatesForSourcingTask(sourcingTaskId: string, limit = 50) {
+  const db = getDb()
+  const rows = db.prepare(`
+      SELECT
+        task_candidates.*,
+        videos.platform_video_id,
+        videos.url,
+        videos.author_handle,
+        videos.caption,
+        videos.duration_seconds
+      FROM task_candidates
+      INNER JOIN videos ON videos.id = task_candidates.video_id
+      WHERE task_candidates.sourcing_task_id = ?
+        AND task_candidates.workflow_state IN ('retry_needed', 'queued')
+      ORDER BY
+        CASE task_candidates.workflow_state
+          WHEN 'retry_needed' THEN 0
+          ELSE 1
+        END,
+        task_candidates.created_at ASC
+      LIMIT ?
+    `).all(sourcingTaskId, limit) as Array<Record<string, unknown>>
+
+  return rows.map((row) => ({
+    candidate: parseTaskCandidateRow(row),
+    platformVideoId: String(row.platform_video_id),
+    url: String(row.url),
+    authorHandle: row.author_handle ? String(row.author_handle) : null,
+    caption: row.caption ? String(row.caption) : null,
+    durationSeconds: row.duration_seconds == null ? null : Number(row.duration_seconds),
+  }))
+}
+
+export function findTaskCandidateForSourcingTaskPlatformVideo(input: {
+  sourcingTaskId: string
+  platformVideoId: string
+}): ExistingTaskCandidateLookup | null {
+  const db = getDb()
+  const row = db.prepare(`
+      SELECT
+        videos.id AS video_id,
+        videos.platform_video_id,
+        task_candidates.id AS candidate_id,
+        task_candidates.workflow_state,
+        task_candidates.state_reason,
+        task_candidates.latest_crawl_session_id,
+        task_candidates.last_snapshot_id
+      FROM videos
+      LEFT JOIN task_candidates
+        ON task_candidates.video_id = videos.id
+        AND task_candidates.sourcing_task_id = ?
+      WHERE videos.platform_video_id = ?
+      LIMIT 1
+    `).get(input.sourcingTaskId, input.platformVideoId) as Record<string, unknown> | undefined
+
+  if (!row) {
+    return null
+  }
+
+  const candidateId = row.candidate_id ? String(row.candidate_id) : null
+
+  return {
+    candidateId,
+    videoId: row.video_id ? String(row.video_id) : null,
+    platformVideoId: String(row.platform_video_id),
+    workflowState: row.workflow_state ? String(row.workflow_state) as CandidateWorkflowState : null,
+    stateReason: row.state_reason ? String(row.state_reason) : null,
+    latestCrawlSessionId: row.latest_crawl_session_id ? String(row.latest_crawl_session_id) : null,
+    lastSnapshotId: row.last_snapshot_id ? String(row.last_snapshot_id) : null,
+    belongsToSourcingTask: candidateId != null,
+  }
+}
+
 export function createCrawlSession(input: {
   sourcingTaskId: string
   sessionProfileId: string | null
@@ -1185,6 +1604,9 @@ export function createCrawlSession(input: {
   collectedCountLimit: number
   maxDurationSeconds: number
   sourceContext?: string
+  analysisProfileId?: string | null
+  analysisProfileName?: string | null
+  analysisProfileSnapshotJson?: string | null
 }) {
   const db = getDb()
   const id = randomUUID()
@@ -1197,6 +1619,9 @@ export function createCrawlSession(input: {
         sourcing_task_id,
         session_profile_id,
         preset_id,
+        analysis_profile_id,
+        analysis_profile_name,
+        analysis_profile_snapshot_json,
         keyword_text,
         target_new_videos,
         approved_count_target,
@@ -1210,13 +1635,16 @@ export function createCrawlSession(input: {
         created_at,
         progress_note,
         last_error_text
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     .run(
       id,
       input.sourcingTaskId,
       input.sessionProfileId,
       input.presetId,
+      input.analysisProfileId ?? null,
+      input.analysisProfileName ?? null,
+      input.analysisProfileSnapshotJson ?? null,
       input.keywordText,
       input.collectedCountLimit,
       input.approvedCountTarget,
@@ -1255,7 +1683,7 @@ export function getCrawlSessionById(crawlSessionId: string) {
     `)
     .get(crawlSessionId) as Record<string, unknown> | undefined
 
-  return row ? parseCrawlSessionRow(row) : null
+  return withEffectiveRunProfile(row ? parseCrawlSessionRow(row) : null)
 }
 
 export function getVisibleCrawlSessionById(crawlSessionId: string) {
@@ -1277,7 +1705,7 @@ export function getVisibleCrawlSessionById(crawlSessionId: string) {
     `)
     .get(crawlSessionId) as Record<string, unknown> | undefined
 
-  return row ? parseCrawlSessionRow(row) : null
+  return withEffectiveRunProfile(row ? parseCrawlSessionRow(row) : null)
 }
 
 export function listCrawlSessions(limit = 10) {
@@ -1299,7 +1727,7 @@ export function listCrawlSessions(limit = 10) {
     `)
     .all(limit) as Record<string, unknown>[]
 
-  return rows.map(parseCrawlSessionRow)
+  return rows.map((row) => withEffectiveRunProfile(parseCrawlSessionRow(row))!)
 }
 
 export function cleanupHistoricalUiNoise(options?: { olderThanHours?: number }) {
@@ -1711,7 +2139,7 @@ function getLatestAiAnalysisForVideo(videoId: string) {
     .prepare('SELECT * FROM ai_analyses WHERE video_id = ? ORDER BY created_at DESC LIMIT 1')
     .get(videoId) as Record<string, unknown> | undefined
 
-  return row ? parseAiAnalysisRow(row) : null
+  return withEffectiveAiAnalysisProfile(row ? parseAiAnalysisRow(row) : null)
 }
 
 export function getLatestAiAnalysisBySnapshotId(snapshotId: string) {
@@ -1720,7 +2148,7 @@ export function getLatestAiAnalysisBySnapshotId(snapshotId: string) {
     .prepare('SELECT * FROM ai_analyses WHERE snapshot_id = ? ORDER BY created_at DESC LIMIT 1')
     .get(snapshotId) as Record<string, unknown> | undefined
 
-  return row ? parseAiAnalysisRow(row) : null
+  return withEffectiveAiAnalysisProfile(row ? parseAiAnalysisRow(row) : null)
 }
 
 function getLatestAnalysisEvaluationForVideo(videoId: string) {
@@ -2180,6 +2608,9 @@ export function saveAiAnalysis(input: {
   providerMode: AiAnalysisRecord['providerMode']
   providerLabel: string | null
   analysisStatus: AiAnalysisRecord['analysisStatus']
+  analysisProfileId?: string | null
+  analysisProfileName?: string | null
+  analysisProfileSnapshotJson?: string | null
   isRealPerson: boolean | null
   isRealisticStyle: boolean | null
   sceneSummary: string | null
@@ -2204,6 +2635,9 @@ export function saveAiAnalysis(input: {
         provider_mode,
         provider_label,
         analysis_status,
+        analysis_profile_id,
+        analysis_profile_name,
+        analysis_profile_snapshot_json,
         is_real_person,
         is_realistic_style,
         scene_summary,
@@ -2217,7 +2651,7 @@ export function saveAiAnalysis(input: {
         raw_result_json,
         failure_reason,
         created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       randomUUID(),
       input.videoId,
@@ -2225,6 +2659,9 @@ export function saveAiAnalysis(input: {
       input.providerMode,
       input.providerLabel,
       input.analysisStatus,
+      input.analysisProfileId ?? null,
+      input.analysisProfileName ?? null,
+      input.analysisProfileSnapshotJson ?? null,
       input.isRealPerson == null ? null : input.isRealPerson ? 1 : 0,
       input.isRealisticStyle == null ? null : input.isRealisticStyle ? 1 : 0,
       input.sceneSummary,

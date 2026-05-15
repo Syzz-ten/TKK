@@ -44,6 +44,10 @@ export function localizeSessionMessage(value: string | null | undefined, locale:
       '已在 TikTok 首页打开保存的浏览器档案。请在该窗口完成手动登录，然后点击“刷新状态”验证会话。',
     'TikTok is asking for login before this saved session can be used again.':
       'TikTok 当前要求重新登录，这个保存的会话要重新验证后才能继续使用。',
+    'The saved browser profile was opened, but the TikTok page did not stabilize into a clearly reusable state yet.':
+      '已打开 TikTok，但当前页面还不能确认可用于搜索或播放。请重新打开并登录，或切到 TikTok 搜索/播放页后再次刷新状态。',
+    'The login state is not yet confirmed usable. Reopen and log in again, or switch to a TikTok search/playback page and refresh status.':
+      '登录状态未确认可用。请重新打开并登录，或切到 TikTok 搜索/播放页后再次刷新状态。',
     'Reused the existing session profile for this account.':
       '已复用这个账号已有的会话档案。',
   }

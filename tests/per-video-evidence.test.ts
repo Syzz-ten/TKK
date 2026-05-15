@@ -101,6 +101,15 @@ function createHarness(
     aiProviderMode: 'local',
     requireAi: true,
     keywordContext: 'pregnancy',
+    analysisProfile: {
+      id: 'default-analysis-profile',
+      name: 'Default Real-Footage Review',
+      description: 'Default profile',
+      promptInstructions: 'Use direct evidence only.',
+      jsonSchemaHint: '{"core":"fixed"}',
+      acceptanceNotes: 'Do not infer sensitive states from appearance.',
+      isDefault: true,
+    },
     ...overrides,
   }
 
@@ -282,6 +291,9 @@ describe('processPerVideoEvidence', () => {
     assert.equal(harness.savedFrameCaptureBatches.length, 1)
     assert.equal(harness.savedFrameCaptureBatches[0]?.length, 3)
     assert.equal(harness.savedAnalyses.length, 1)
+    assert.equal(harness.savedAnalyses[0]?.analysisProfileId, 'default-analysis-profile')
+    assert.equal(harness.savedAnalyses[0]?.analysisProfileName, 'Default Real-Footage Review')
+    assert.match(String(harness.savedAnalyses[0]?.analysisProfileSnapshotJson ?? ''), /Use direct evidence only\./)
     assert.deepEqual(
       harness.events.map((event) => event.eventType),
       [
@@ -297,5 +309,22 @@ describe('processPerVideoEvidence', () => {
       harness.candidateStateUpdates.map((update) => update.workflowState),
       ['enriching', 'ready_for_review'],
     )
+  })
+
+  it('passes the run-selected analysis profile into runAiAnalysis', async () => {
+    let receivedProfileId: string | null = null
+    let receivedProfileName: string | null = null
+    const harness = createHarness({}, {
+      runAiAnalysis: async (payload) => {
+        receivedProfileId = payload.analysisProfile?.id ?? null
+        receivedProfileName = payload.analysisProfile?.name ?? null
+        return makeAiResult()
+      },
+    })
+
+    await processPerVideoEvidence(harness.input, harness.dependencies)
+
+    assert.equal(receivedProfileId, 'default-analysis-profile')
+    assert.equal(receivedProfileName, 'Default Real-Footage Review')
   })
 })

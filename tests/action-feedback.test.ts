@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -17,10 +17,11 @@ import {
   startCrawlSessionAction,
   updateTaskPresetAction,
 } from '../src/lib/actions'
-import { resetDbForTests } from '../src/lib/db'
+import { getDb, resetDbForTests } from '../src/lib/db'
 import {
   createSessionProfile,
   createSourcingTask,
+  getSourcingTaskById,
   getActiveSessionProfile,
   listCrawlSessions,
   setActiveSessionProfile,
@@ -43,7 +44,7 @@ function getRedirectTarget(error: unknown) {
   assert.ok(error instanceof Error)
   const digest = (error as RedirectError).digest
   if (!digest?.startsWith('NEXT_REDIRECT;')) {
-    assert.fail(`Expected a Next redirect, received ${digest}`)
+    assert.fail(`Expected a Next redirect, received ${digest}. Message: ${error.message}`)
   }
   return digest.split(';')[2] ?? ''
 }
@@ -70,7 +71,8 @@ async function withTempDatabase(fn: () => Promise<void> | void) {
   } finally {
     resetDbForTests()
     process.chdir(previousCwd)
-    rmSync(tempDirectory, { recursive: true, force: true })
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    rmSync(tempDirectory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 }
 
@@ -83,7 +85,23 @@ function createReadySession() {
   })
 
   assert.ok(result.session)
+  getDb()
+    .prepare(`
+      UPDATE session_profiles
+      SET login_state = 'ready',
+        login_state_detail = 'search_ready',
+        login_state_message = 'Ready for tests.'
+      WHERE id = ?
+    `)
+    .run(result.session.id)
   return result.session
+}
+
+function createNoopWorkerRuntime() {
+  mkdirSync(join(process.cwd(), 'node_modules', 'tsx', 'dist'), { recursive: true })
+  writeFileSync(join(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs'), 'process.exit(0)\n')
+  mkdirSync(join(process.cwd(), 'scripts'), { recursive: true })
+  writeFileSync(join(process.cwd(), 'scripts', 'crawl-runner.ts'), '')
 }
 
 test('session action failures redirect with visible actionError codes', async () => {
@@ -168,6 +186,75 @@ test('completed tasks report task_already_complete instead of creating continuat
     )
 
     assert.equal(listCrawlSessions().length, 0)
+  })
+})
+
+test('retry-needed active tasks create recovery runs without expanding collected limit', async () => {
+  await withTempDatabase(async () => {
+    createNoopWorkerRuntime()
+    const session = createReadySession()
+    const sourcingTaskId = createSourcingTask({
+      sessionProfileId: session.id,
+      presetId: null,
+      keywordText: 'postpartum recovery',
+      approvedCountTarget: 20,
+      collectedCountLimit: 50,
+    })
+
+    getDb()
+      .prepare(`
+        UPDATE sourcing_tasks
+        SET retry_needed_count = 2,
+          progress_note = 'Evidence gate blocked by AI invalid JSON.'
+        WHERE id = ?
+      `)
+      .run(sourcingTaskId)
+
+    const beforeTask = getSourcingTaskById(sourcingTaskId)
+    assert.equal(beforeTask?.collectedCountLimit, 50)
+
+    let redirectTarget = ''
+    try {
+      await continueSourcingTaskAction(makeForm({ sourcingTaskId }))
+    } catch (error) {
+      redirectTarget = getRedirectTarget(error)
+    }
+
+    assert.match(redirectTarget, /^\/tasks\?runStarted=1&crawlSessionId=/)
+    const crawlSessions = listCrawlSessions()
+    assert.equal(crawlSessions.length, 1)
+    assert.equal(crawlSessions[0]?.sourcingTaskId, sourcingTaskId)
+    assert.equal(crawlSessions[0]?.collectedCountLimit, 50)
+    assert.equal(getSourcingTaskById(sourcingTaskId)?.collectedCountLimit, 50)
+  })
+})
+
+test('collected-limit continuation still expands collected limit before creating a run', async () => {
+  await withTempDatabase(async () => {
+    createNoopWorkerRuntime()
+    const session = createReadySession()
+    const sourcingTaskId = createSourcingTask({
+      sessionProfileId: session.id,
+      presetId: null,
+      keywordText: 'pregnancy vlog',
+      approvedCountTarget: 20,
+      collectedCountLimit: 50,
+    })
+    updateSourcingTaskStatus(sourcingTaskId, 'collected_limit_reached')
+
+    let redirectTarget = ''
+    try {
+      await continueSourcingTaskAction(makeForm({ sourcingTaskId }))
+    } catch (error) {
+      redirectTarget = getRedirectTarget(error)
+    }
+
+    assert.match(redirectTarget, /^\/tasks\?runStarted=1&crawlSessionId=/)
+    const crawlSessions = listCrawlSessions()
+    assert.equal(crawlSessions.length, 1)
+    assert.equal(crawlSessions[0]?.sourcingTaskId, sourcingTaskId)
+    assert.equal(crawlSessions[0]?.collectedCountLimit, 150)
+    assert.equal(getSourcingTaskById(sourcingTaskId)?.collectedCountLimit, 150)
   })
 })
 

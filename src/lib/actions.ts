@@ -13,6 +13,7 @@ import {
   resolvePersistedTikTokSessionState,
 } from '@/lib/tiktok/session-state'
 import {
+  createAnalysisProfile,
   createCrawlSession,
   createMonitoredAccount,
   createSessionProfile,
@@ -20,27 +21,43 @@ import {
   createTaskPreset,
   extendSourcingTaskCollectedLimit,
   getActiveSessionProfile,
+  getAnalysisProfileById,
   getSourcingTaskById,
   getSessionProfileById,
   getTaskPresetById,
+  hideAnalysisProfile,
   hideSessionProfile,
-  setSourcingTaskUiVisibility,
   hideTaskPreset,
+  resolveEffectiveAnalysisProfile,
   saveAnalysisEvaluation,
+  setSourcingTaskUiVisibility,
   setActiveSessionProfile,
-  updateSessionProfile,
+  updateAnalysisProfile,
   updateCrawlSessionStatus,
+  updateSessionProfile,
   updateSessionProfileLoginState,
   updateTaskPreset,
 } from '@/lib/repository'
 import { resolveSecretSettingUpdate, updateRuntimeSettings } from '@/lib/runtime-settings'
 import type { AnalysisEvaluationStatus, SessionLoginState, SessionProfile, TaskPreset } from '@/lib/types'
 
+function safeRevalidatePath(path: string) {
+  try {
+    revalidatePath(path)
+  } catch (error) {
+    if (error instanceof Error && /static generation store missing in revalidatePath/i.test(error.message)) {
+      return
+    }
+
+    throw error
+  }
+}
+
 function revalidateCorePages() {
-  revalidatePath('/')
-  revalidatePath('/sessions')
-  revalidatePath('/tasks')
-  revalidatePath('/accounts')
+  safeRevalidatePath('/')
+  safeRevalidatePath('/sessions')
+  safeRevalidatePath('/tasks')
+  safeRevalidatePath('/accounts')
 }
 
 type ActionReturnPath = '/sessions' | '/tasks' | '/accounts' | '/videos' | '/evaluations'
@@ -60,6 +77,9 @@ type ActionErrorCode =
   | 'start_missing_session'
   | 'start_missing_keyword'
   | 'missing_account_handle'
+  | 'missing_analysis_profile_name'
+  | 'missing_analysis_profile_id'
+  | 'analysis_profile_not_found'
   | 'evaluation_invalid_submission'
 
 const allowedActionReturnPaths = new Set<ActionReturnPath>([
@@ -145,7 +165,7 @@ function runSessionWorker(scriptRelativePath: string, sessionId: string, keyword
   updateSessionProfileLoginState({
     sessionId,
     loginState: 'checking',
-    loginStateDetail: 'unknown',
+    loginStateDetail: 'state_checking',
     message,
   })
 
@@ -201,7 +221,7 @@ async function refreshSessionBrowserStateInline(sessionId: string, keywordText: 
   updateSessionProfileLoginState({
     sessionId,
     loginState: 'checking',
-    loginStateDetail: 'unknown',
+    loginStateDetail: 'state_checking',
     message: 'Opening the saved browser profile and checking whether TikTok still looks usable.',
   })
 
@@ -374,6 +394,11 @@ export async function createTaskPresetAction(formData: FormData) {
     return redirectActionError(formData, '/tasks', 'missing_preset_name')
   }
 
+  const analysisProfileId = String(formData.get('analysisProfileId') ?? '').trim() || null
+  if (analysisProfileId && !getAnalysisProfileById(analysisProfileId)) {
+    return redirectActionError(formData, '/tasks', 'analysis_profile_not_found')
+  }
+
   const frameTimestamps = normalizeFrameTimestamps(
     String(formData.get('frameTimestamps') ?? '1,3,8'),
   )
@@ -392,6 +417,7 @@ export async function createTaskPresetAction(formData: FormData) {
       'off') as TaskPreset['aiProviderMode'],
     captureComments: formData.get('captureComments') === 'on',
     commentsLimit: Number.parseInt(String(formData.get('commentsLimit') ?? '3'), 10) || 3,
+    analysisProfileId,
   })
 
   revalidateCorePages()
@@ -414,6 +440,11 @@ export async function updateTaskPresetAction(formData: FormData) {
     return redirectActionError(formData, '/tasks', 'preset_not_found')
   }
 
+  const analysisProfileId = String(formData.get('analysisProfileId') ?? '').trim() || null
+  if (analysisProfileId && !getAnalysisProfileById(analysisProfileId)) {
+    return redirectActionError(formData, '/tasks', 'analysis_profile_not_found')
+  }
+
   const frameTimestamps = normalizeFrameTimestamps(
     String(formData.get('frameTimestamps') ?? '1,3,8'),
   )
@@ -433,6 +464,7 @@ export async function updateTaskPresetAction(formData: FormData) {
       'off') as TaskPreset['aiProviderMode'],
     captureComments: formData.get('captureComments') === 'on',
     commentsLimit: Number.parseInt(String(formData.get('commentsLimit') ?? '3'), 10) || 3,
+    analysisProfileId,
   })
 
   revalidateCorePages()
@@ -450,6 +482,64 @@ export async function hideTaskPresetAction(formData: FormData) {
   }
 
   hideTaskPreset(presetId)
+  revalidateCorePages()
+}
+
+export async function createAnalysisProfileAction(formData: FormData) {
+  const name = String(formData.get('name') ?? '').trim()
+  if (!name) {
+    return redirectActionError(formData, '/tasks', 'missing_analysis_profile_name')
+  }
+
+  createAnalysisProfile({
+    name,
+    description: String(formData.get('description') ?? '').trim(),
+    promptInstructions: String(formData.get('promptInstructions') ?? '').trim(),
+    jsonSchemaHint: String(formData.get('jsonSchemaHint') ?? '').trim(),
+    acceptanceNotes: String(formData.get('acceptanceNotes') ?? '').trim(),
+  })
+
+  revalidateCorePages()
+  redirect(`/tasks?analysisProfileSaved=1&analysisProfileName=${encodeURIComponent(name)}`)
+}
+
+export async function updateAnalysisProfileAction(formData: FormData) {
+  const analysisProfileId = String(formData.get('analysisProfileId') ?? '').trim()
+  const name = String(formData.get('name') ?? '').trim()
+
+  if (!analysisProfileId) {
+    return redirectActionError(formData, '/tasks', 'missing_analysis_profile_id')
+  }
+  if (!name) {
+    return redirectActionError(formData, '/tasks', 'missing_analysis_profile_name')
+  }
+  if (!getAnalysisProfileById(analysisProfileId)) {
+    return redirectActionError(formData, '/tasks', 'analysis_profile_not_found')
+  }
+
+  updateAnalysisProfile({
+    analysisProfileId,
+    name,
+    description: String(formData.get('description') ?? '').trim(),
+    promptInstructions: String(formData.get('promptInstructions') ?? '').trim(),
+    jsonSchemaHint: String(formData.get('jsonSchemaHint') ?? '').trim(),
+    acceptanceNotes: String(formData.get('acceptanceNotes') ?? '').trim(),
+  })
+
+  revalidateCorePages()
+  redirect(`/tasks?analysisProfileUpdated=1&analysisProfileName=${encodeURIComponent(name)}`)
+}
+
+export async function hideAnalysisProfileAction(formData: FormData) {
+  const analysisProfileId = String(formData.get('analysisProfileId') ?? '').trim()
+  if (!analysisProfileId) {
+    return redirectActionError(formData, '/tasks', 'missing_analysis_profile_id')
+  }
+  if (!getAnalysisProfileById(analysisProfileId)) {
+    return redirectActionError(formData, '/tasks', 'analysis_profile_not_found')
+  }
+
+  hideAnalysisProfile(analysisProfileId)
   revalidateCorePages()
 }
 
@@ -479,10 +569,14 @@ export async function startCrawlSessionAction(formData: FormData) {
   const presetId = String(formData.get('presetId') ?? '').trim()
   const sessionId = String(formData.get('sessionId') ?? '').trim() || getActiveSessionProfile()?.id || ''
   const keywordOverride = String(formData.get('keywordText') ?? '').trim()
+  const explicitAnalysisProfileId = String(formData.get('analysisProfileId') ?? '').trim() || null
 
   const preset = presetId ? getTaskPresetById(presetId) : null
   if (presetId && !preset) {
     return redirectActionError(formData, '/tasks', 'preset_not_found')
+  }
+  if (explicitAnalysisProfileId && !getAnalysisProfileById(explicitAnalysisProfileId)) {
+    return redirectActionError(formData, '/tasks', 'analysis_profile_not_found')
   }
 
   const keywordText = keywordOverride || preset?.keywordText || ''
@@ -515,6 +609,9 @@ export async function startCrawlSessionAction(formData: FormData) {
 
   const approvedCountTarget = preset?.approvedCountTarget ?? 20
   const collectedCountLimit = preset?.collectedCountLimit ?? 100
+  const resolvedAnalysisProfile = resolveEffectiveAnalysisProfile(
+    explicitAnalysisProfileId ?? preset?.analysisProfileId ?? null,
+  )
 
   const sourcingTaskId = createSourcingTask({
     sessionProfileId: sessionId,
@@ -522,6 +619,9 @@ export async function startCrawlSessionAction(formData: FormData) {
     keywordText,
     approvedCountTarget,
     collectedCountLimit,
+    analysisProfileId: resolvedAnalysisProfile.snapshot.id,
+    analysisProfileName: resolvedAnalysisProfile.snapshot.name,
+    analysisProfileSnapshotJson: resolvedAnalysisProfile.snapshotJson,
   })
 
   const crawlSessionId = createCrawlSession({
@@ -533,6 +633,9 @@ export async function startCrawlSessionAction(formData: FormData) {
     collectedCountLimit,
     maxDurationSeconds: preset?.maxDurationSeconds ?? 25,
     sourceContext: 'keyword_player',
+    analysisProfileId: resolvedAnalysisProfile.snapshot.id,
+    analysisProfileName: resolvedAnalysisProfile.snapshot.name,
+    analysisProfileSnapshotJson: resolvedAnalysisProfile.snapshotJson,
   })
 
   try {
@@ -589,26 +692,41 @@ export async function continueSourcingTaskAction(formData: FormData) {
   }
 
   const preset = sourcingTask.presetId ? getTaskPresetById(sourcingTask.presetId) : null
-  const additionalCollectedLimit = Math.max(10, preset?.collectedCountLimit ?? 100)
-  const extendedTask = extendSourcingTaskCollectedLimit({
-    sourcingTaskId: sourcingTask.id,
-    additionalCollectedLimit,
-    progressNote: `Continuation requested. Expanded collected limit by ${additionalCollectedLimit}.`,
-  })
+  const resolvedAnalysisProfile = resolveEffectiveAnalysisProfile(
+    sourcingTask.analysisProfileId,
+    sourcingTask.analysisProfileSnapshotJson,
+  )
+  let continuationTask = sourcingTask
 
-  if (!extendedTask) {
+  if (sourcingTask.status === 'collected_limit_reached') {
+    const additionalCollectedLimit = Math.max(10, preset?.collectedCountLimit ?? 100)
+    const extendedTask = extendSourcingTaskCollectedLimit({
+      sourcingTaskId: sourcingTask.id,
+      additionalCollectedLimit,
+      progressNote: `Continuation requested. Expanded collected limit by ${additionalCollectedLimit}.`,
+    })
+
+    if (!extendedTask) {
+      return redirectActionError(formData, '/tasks', 'continue_failed')
+    }
+
+    continuationTask = extendedTask
+  } else if (!(sourcingTask.status === 'active' && sourcingTask.retryNeededCount > 0)) {
     return redirectActionError(formData, '/tasks', 'continue_failed')
   }
 
   const crawlSessionId = createCrawlSession({
-    sourcingTaskId: extendedTask.id,
-    sessionProfileId: extendedTask.sessionProfileId,
-    presetId: extendedTask.presetId,
-    keywordText: extendedTask.keywordText,
-    approvedCountTarget: extendedTask.approvedCountTarget,
-    collectedCountLimit: extendedTask.collectedCountLimit,
+    sourcingTaskId: continuationTask.id,
+    sessionProfileId: continuationTask.sessionProfileId,
+    presetId: continuationTask.presetId,
+    keywordText: continuationTask.keywordText,
+    approvedCountTarget: continuationTask.approvedCountTarget,
+    collectedCountLimit: continuationTask.collectedCountLimit,
     maxDurationSeconds: preset?.maxDurationSeconds ?? 25,
     sourceContext: 'keyword_player',
+    analysisProfileId: resolvedAnalysisProfile.snapshot.id,
+    analysisProfileName: resolvedAnalysisProfile.snapshot.name,
+    analysisProfileSnapshotJson: resolvedAnalysisProfile.snapshotJson,
   })
 
   try {
@@ -620,6 +738,7 @@ export async function continueSourcingTaskAction(formData: FormData) {
   }
 
   revalidateCorePages()
+  redirect(`/tasks?runStarted=1&crawlSessionId=${encodeURIComponent(crawlSessionId)}`)
 }
 
 export async function saveAnalysisEvaluationAction(formData: FormData) {
