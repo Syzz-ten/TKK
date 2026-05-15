@@ -1,71 +1,246 @@
 # TKK
 
-## What this project is
-TKCCLTO is a local single-user operations tool for discovering, recording, and reviewing TikTok candidate videos inside keyword-driven browsing workflows.
+TKK 是一个本地运行的 TikTok 候选视频运营工具。它用于用关键词打开 TikTok、逐条采集候选视频、截图取证、OCR 识别、AI 判断，并把结果交给人工复核。
 
-## Current status
-- Phase 1 evidence-gated per-video workflow is complete and accepted
-- Phase 2.1 `/tasks` evidence-anchor and workbench enhancement is complete
-- Product, acceptance, execution, and status docs are updated under `docs/`
-- Local runtime data is intentionally excluded from git through `.gitignore`
+这个项目面向单人本地使用，不是云平台，也不是自动绕过登录、代理或风控的工具。
 
-## Quick start
+## 当前版本
 
-### Install
+当前版本：`v0.2.0`
+
+主要能力：
+
+- 保存并复用 TikTok 登录会话。
+- 按关键词启动采集任务。
+- 每个视频先截图、OCR、AI 分析，再进入下一个视频。
+- 支持“判断依据”，不同任务可以使用不同的 AI 判断标准。
+- 任务暂停时会说明原因，例如 AI 返回格式不合格、AI 服务不可用、视频播放未恢复等。
+- 继续/重试任务时会优先处理待重试和待补证据的候选，减少重复处理。
+
+## 适合谁用
+
+适合需要人工筛选 TikTok 视频素材的人：
+
+- 先用关键词找候选视频。
+- 让系统保存证据和初步 AI 判断。
+- 最后由人工在复核页面决定通过、不通过或不确定。
+
+## 页面说明
+
+### 总览
+
+路径：`/`
+
+用于检查运行环境：
+
+- OCR 是否可用。
+- 本地 AI 是否连通。
+- 云端 AI 是否连通。
+- 配置 OCR、AI 地址、模型和密钥。
+
+如果任务经常因为 AI 出错暂停，先回到这里测试对应 AI 服务。
+
+### 会话
+
+路径：`/sessions`
+
+用于管理 TikTok 登录环境：
+
+- 新增一个浏览器会话档案。
+- 打开浏览器并手动登录 TikTok。
+- 刷新状态，确认这个会话是否可用于搜索或播放。
+
+状态含义：
+
+- `已可用`：可以用于任务。
+- `未确认可用`：TikTok 打开了，但页面还不能确认能搜索或播放。
+- `需要登录`：需要重新打开并登录。
+
+### 任务
+
+路径：`/tasks`
+
+这是主要工作台。
+
+你可以在这里：
+
+- 选择会话、预设和关键词，启动采集任务。
+- 查看当前任务进度和当前 run 的采集进度。
+- 查看当前证据、截图、OCR、AI 状态和失败原因。
+- 管理判断依据。
+- 继续或重试暂停的任务。
+
+注意：
+
+- “通过目标”表示已经人工通过的视频数量目标。
+- “采集进度”表示当前 run 已经采集到多少候选。
+- “待复核”表示已经准备好给人工判断，不等于已经通过。
+
+### 复核
+
+路径：`/videos`
+
+用于逐条查看候选视频证据：
+
+- 查看关键帧截图。
+- 查看 OCR 文案。
+- 查看 AI 摘要。
+- 人工标记为可信、不可信或不确定。
+
+### 评测
+
+路径：`/evaluations`
+
+用于回看 AI 和人工判断结果：
+
+- 按任务筛选。
+- 按 provider 筛选。
+- 按人工状态筛选。
+- 查看某个任务下 AI 判断和人工判断是否一致。
+
+### 账号
+
+路径：`/accounts`
+
+用于记录需要长期关注的 TikTok 账号。
+
+当前主要是监控账号库，不是图谱系统。素材图谱、JSON、三元组管理属于后续阶段。
+
+## 推荐使用流程
+
+### 第一次使用
+
+1. 打开首页 `/`。
+2. 配置 OCR、本地 AI 或云端 AI。
+3. 点击 OCR 和 AI 测试按钮，确认环境可用。
+4. 打开 `/sessions`。
+5. 新增会话档案。
+6. 点击打开并登录，在弹出的浏览器里手动登录 TikTok。
+7. 回到 `/sessions`，点击刷新状态。
+8. 状态可用后，进入 `/tasks`。
+
+### 每次采集任务
+
+1. 进入 `/tasks`。
+2. 选择可用会话。
+3. 选择预设，或直接输入关键词。
+4. 确认当前判断依据。
+5. 点击启动采集任务。
+6. 在当前监控摘要里观察采集进度、待复核数量和阻塞原因。
+7. 如果任务暂停，先看暂停卡片给出的原因和下一步。
+8. 进入 `/videos` 做人工复核。
+
+### 判断依据怎么用
+
+判断依据决定 AI 按什么标准判断视频是否符合任务。
+
+在 `/tasks` 的详细设置里可以：
+
+- 新建判断依据。
+- 编辑判断依据。
+- 给预设绑定判断依据。
+- 隐藏不再使用的判断依据。
+
+系统会把任务使用的判断依据保存到任务、run 和 AI 分析记录里。以后即使你改了预设，旧任务也能追溯当时用的判断标准。
+
+## 常见问题
+
+### AI 返回格式不合格
+
+这通常不是视频卡住，也不是 OCR 卡住，而是 AI 服务没有返回系统要求的 JSON。
+
+处理方式：
+
+1. 回到首页 `/`。
+2. 测试本地 AI 或云端 AI。
+3. 检查模型、地址、密钥和判断依据。
+4. 修好后回到 `/tasks`，继续或重试任务。
+
+### 会话显示“未确认可用”
+
+表示 TikTok 已经打开，但系统还不能确认当前页面能搜索或播放。
+
+处理方式：
+
+1. 点击重新打开并登录。
+2. 在浏览器里切到 TikTok 搜索页或播放页。
+3. 回到 `/sessions` 点击刷新状态。
+
+### 视频播放未恢复
+
+系统检测到视频暂停或播放时间不前进，会先尝试恢复播放。
+
+如果仍失败，任务会暂停并显示专门的恢复提示。此时可以检查浏览器页面是否被弹窗、登录、网络或页面异常阻塞。
+
+### 继续/重试会不会重复创建候选
+
+同一个任务里的同一个视频不会重复创建候选。
+
+继续/重试时，系统会优先处理 `retry_needed` 和 `queued` 的候选。已经完成复核准备或已经人工判断过的视频，会尽量跳过重复截图、OCR 和 AI 分析。
+
+## 本地运行
+
+安装依赖：
+
 ```bash
 npm install
 ```
 
-Create local environment values from the example when needed:
+复制本地配置文件：
 
 ```bash
 cp .env.example .env.local
 ```
 
-Do not commit `.env.local`; it can contain local AI and OCR paths or secrets.
+启动开发服务：
 
-### Run locally
 ```bash
 npm run dev
 ```
 
-### Lint
-```bash
-npm run lint
+打开：
+
+```text
+http://127.0.0.1:3000
 ```
 
-### Type check
-```bash
-npm run typecheck
-```
+生产方式启动：
 
-### Test
-```bash
-npm run test
-```
-
-### Build
 ```bash
 npm run build
+npm run start
 ```
 
-### Full validation
+## 检查项目是否正常
+
+常用检查：
+
 ```bash
 npm run check
 npm run build
 ```
 
-## Directory overview
-- `src/app/` - Next.js App Router pages and API routes
-- `src/components/` - UI building blocks
-- `src/lib/` - local persistence, domain logic, and server actions
-- `tests/` - automated tests for core domain logic
-- `docs/` - product requirements, acceptance criteria, execution plan, and status
-- `skills/` - reusable Codex workflows
+分别运行：
 
-## Development workflow
-1. Refine the product spec when scope changes
-2. Keep acceptance criteria aligned with behavior
-3. Implement in narrow vertical slices
-4. Validate with lint, typecheck, test, and build
-5. Update docs and summarize risks after meaningful changes
+```bash
+npm run lint
+npm run typecheck
+npm test
+npm run build
+```
+
+## 目录说明
+
+- `src/app/`：页面和 API。
+- `src/components/`：界面组件。
+- `src/lib/`：数据库、业务逻辑、AI、采集和状态处理。
+- `scripts/`：采集 runner 和会话检查脚本。
+- `tests/`：自动化测试。
+- `docs/`：产品说明、验收标准、执行计划和状态记录。
+
+## 注意事项
+
+- `.env.local` 不要提交到 Git。
+- 本地数据库、截图、浏览器资料和运行产物不应该提交。
+- TikTok 页面、账号状态、网络和 AI 服务都会影响任务结果。
+- 这个工具的最终判断仍然需要人工复核确认。
