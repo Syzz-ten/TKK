@@ -4,11 +4,12 @@ import { performance } from 'node:perf_hooks'
 
 import { loadLocalEnvIfPresent } from '@/lib/env'
 import { getRuntimeSettingsSnapshot } from '@/lib/runtime-settings'
-import type { AiProviderMode } from '@/lib/types'
+import type { AiProviderMode, AnalysisProfileSnapshot } from '@/lib/types'
 import type { CapturedFrameRecord } from '@/lib/tiktok/frame-capture'
 
 export interface AnalyzeVideoInput {
   mode: Exclude<AiProviderMode, 'off'>
+  analysisProfile?: AnalysisProfileSnapshot | null
   video: {
     platformVideoId: string
     url: string
@@ -72,6 +73,8 @@ const LOCAL_TEXT_CHAT_MAX_TOKENS = 900
 const LOCAL_REPAIR_MAX_TOKENS = 500
 const CLOUD_VISION_MAX_TOKENS = 320
 const PROBE_MAX_TOKENS = 400
+const CONNECTIVITY_PROBE_MAX_TOKENS = 24
+const CONNECTIVITY_PROBE_TIMEOUT_MS = 8000
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAAWSURBVBhXY/j///9/BgYGEGYAsf8DAFa7Cfdf9HzVAAAAAElFTkSuQmCC'
 
@@ -248,6 +251,24 @@ function buildSchemaPrompt() {
   ].join(' ')
 }
 
+function buildProfilePrompt(input: AnalyzeVideoInput) {
+  const profile = input.analysisProfile
+  if (!profile) {
+    return ''
+  }
+
+  const sections = [
+    profile.description.trim(),
+    profile.promptInstructions.trim(),
+    profile.jsonSchemaHint.trim()
+      ? `Profile JSON guidance only. Do not relax required system keys. ${profile.jsonSchemaHint.trim()}`
+      : '',
+    profile.acceptanceNotes.trim(),
+  ].filter(Boolean)
+
+  return sections.join(' ')
+}
+
 function buildAnalysisPrompt(input: AnalyzeVideoInput, frames: EncodedFrame[]) {
   const frameText = frames.length
     ? frames
@@ -266,6 +287,7 @@ function buildAnalysisPrompt(input: AnalyzeVideoInput, frames: EncodedFrame[]) {
     `Published at: ${input.video.publishTimestamp ?? 'unknown'}.`,
     `Keyword context for relevance only: ${input.keywordContext ?? 'none'}.`,
     'Treat the keyword context as operator intent, not as direct evidence. Prioritize OCR/overlay text and caption text when returning matchedTerms and evidenceSources. Only use caption text, overlay text, transcript text, or directly visible image evidence.',
+    buildProfilePrompt(input),
     frameText,
     buildSchemaPrompt(),
     'If OCR/overlay text is present, set containsTextOverlay to true and prefer those exact words over visual guesses when filling matchedTerms and evidenceSources.',
@@ -653,6 +675,7 @@ async function callJsonEndpoint(options: {
   resolvedEndpoint: string
   apiKey: string | null
   requestBody: Record<string, unknown>
+  signal?: AbortSignal
 }) {
   const headers: Record<string, string> = {
     'content-type': 'application/json',
@@ -666,6 +689,7 @@ async function callJsonEndpoint(options: {
     method: 'POST',
     headers,
     body: JSON.stringify(options.requestBody),
+    signal: options.signal,
   })
 }
 
@@ -688,6 +712,7 @@ async function callJsonEndpointWithJsonModeFallback(options: {
   resolvedEndpoint: string
   apiKey: string | null
   requestBody: Record<string, unknown>
+  signal?: AbortSignal
 }) {
   let response = await callJsonEndpoint(options)
   let responseText = await response.text()
@@ -704,10 +729,19 @@ async function callJsonEndpointWithJsonModeFallback(options: {
     resolvedEndpoint: options.resolvedEndpoint,
     apiKey: options.apiKey,
     requestBody: removeJsonResponseFormat(options.requestBody),
+    signal: options.signal,
   })
   responseText = await response.text()
 
   return { response, responseText, usedJsonMode: false }
+}
+
+function getConnectivityAbortSignal() {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.timeout(CONNECTIVITY_PROBE_TIMEOUT_MS)
+  }
+
+  return undefined
 }
 
 async function attemptLocalAnalysisRepair(options: {
@@ -982,7 +1016,76 @@ export async function probeAiProvider(mode: Exclude<AiProviderMode, 'off'>): Pro
   }
 }
 
+export async function probeAiProviderConnectivity(
+  mode: Exclude<AiProviderMode, 'off'>,
+): Promise<AiProviderProbeResult> {
+  const providerConfig = getProviderConfig(mode)
+  const providerLabel = inferProviderLabel(providerConfig.endpoint, providerConfig.label)
 
+  if (!providerConfig.endpoint || !providerConfig.model) {
+    return {
+      success: false,
+      providerMode: mode,
+      providerLabel,
+      resolvedEndpoint: providerConfig.endpoint ? resolveChatCompletionsUrl(providerConfig.endpoint) : null,
+      model: providerConfig.model,
+      latencyMs: null,
+      visionSupported: null,
+      detail: !providerConfig.endpoint
+        ? `尚未配置${mode === 'local' ? '本地' : '云端'} AI 接口地址。`
+        : `尚未配置${mode === 'local' ? '本地' : '云端'} AI 模型。`,
+      rawPreview: null,
+    }
+  }
+
+  const resolvedEndpoint = resolveChatCompletionsUrl(providerConfig.endpoint)
+  const requestBody = buildOpenAiCompatibleRequest({
+    mode,
+    model: providerConfig.model,
+    textPrompt: 'Return exactly {"reachable":true}.',
+    frames: [],
+    maxTokens: CONNECTIVITY_PROBE_MAX_TOKENS,
+  })
+  const startedAt = performance.now()
+
+  try {
+    const { response, responseText: rawText } = await callJsonEndpointWithJsonModeFallback({
+      resolvedEndpoint,
+      apiKey: providerConfig.apiKey,
+      requestBody,
+      signal: getConnectivityAbortSignal(),
+    })
+    const latencyMs = Math.round(performance.now() - startedAt)
+
+    return {
+      success: response.ok,
+      providerMode: mode,
+      providerLabel,
+      resolvedEndpoint,
+      model: providerConfig.model,
+      latencyMs,
+      visionSupported: null,
+      detail: response.ok
+        ? `${mode === 'local' ? '本地' : '云端'} AI 接口可达，耗时 ${latencyMs}ms。`
+        : `连通性请求返回了 HTTP ${response.status}。`,
+      rawPreview: rawText.slice(0, 400),
+    }
+  } catch (error) {
+    const latencyMs = Math.round(performance.now() - startedAt)
+
+    return {
+      success: false,
+      providerMode: mode,
+      providerLabel,
+      resolvedEndpoint,
+      model: providerConfig.model,
+      latencyMs,
+      visionSupported: null,
+      detail: error instanceof Error ? error.message : 'AI 连通性检查失败。',
+      rawPreview: null,
+    }
+  }
+}
 
 
 

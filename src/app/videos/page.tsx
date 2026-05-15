@@ -1,6 +1,6 @@
-import Image from 'next/image'
-
 import { saveAnalysisEvaluationAction } from '@/lib/actions'
+import { FrameLightboxGallery } from '@/components/frame-lightbox-gallery'
+import { PendingSubmitButton } from '@/components/pending-submit-button'
 import { StatusPill } from '@/components/status-pill'
 import { getEvidenceAgreementDetails, type EvidenceAgreement } from '@/lib/domain/evidence-agreement'
 import { filterReviewRows } from '@/lib/domain/review-export'
@@ -25,6 +25,32 @@ function normalizeQueryValue(value: string | string[] | undefined) {
   }
 
   return value ?? ''
+}
+
+function summarizeText(value: string | null | undefined, maxLength = 150) {
+  const normalized = value?.replace(/\s+/g, ' ').trim() ?? ''
+
+  if (!normalized) {
+    return ''
+  }
+
+  return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}...` : normalized
+}
+
+function getVideosActionErrorNotice(code: string, locale: 'zh-CN' | 'en') {
+  if (code !== 'evaluation_invalid_submission') {
+    return null
+  }
+
+  return locale === 'zh-CN'
+    ? {
+        title: '评估没有保存。',
+        message: '缺少视频 ID 或评估状态无效。请刷新页面后重新点击评估按钮。',
+      }
+    : {
+        title: 'The evaluation was not saved.',
+        message: 'The video ID or evaluation status was missing. Refresh the page and try again.',
+      }
 }
 
 function normalizeAiFilter(value: string): AiFilter {
@@ -119,11 +145,18 @@ export default async function VideosPage({
   const copy = getDictionary(locale)
   const common = copy.common
   const videoCopy = copy.videos
+  const actionPendingLabel = locale === 'zh-CN' ? '保存中...' : 'Saving...'
   const resolvedSearchParams = (await searchParams) ?? {}
   const aiFilter = normalizeAiFilter(normalizeQueryValue(resolvedSearchParams.aiFilter))
   const evaluationFilter = normalizeEvaluationFilter(normalizeQueryValue(resolvedSearchParams.evaluationFilter))
+  const actionError = normalizeQueryValue(resolvedSearchParams.actionError)
+  const actionErrorNotice = getVideosActionErrorNotice(actionError, locale)
   const allVideos = getReviewInsights(24)
   const videos = filterReviewRows(allVideos, aiFilter, evaluationFilter)
+  const videoReturnTo = `/videos?${new URLSearchParams({
+    aiFilter,
+    evaluationFilter,
+  }).toString()}`
   const exportHref = "/api/videos/export?" + new URLSearchParams({
     aiFilter,
     evaluationFilter,
@@ -138,6 +171,15 @@ export default async function VideosPage({
           <p className="subtle-copy">{videoCopy.description}</p>
         </div>
       </section>
+
+      {actionErrorNotice ? (
+        <section className="surface-card section-card" style={{ padding: '18px 24px' }}>
+          <strong>{actionErrorNotice.title}</strong>
+          <p className="subtle-copy" style={{ marginTop: 8 }}>
+            {actionErrorNotice.message}
+          </p>
+        </section>
+      ) : null}
 
       <section className="surface-card section-card">
         <div className="section-header">
@@ -185,12 +227,7 @@ export default async function VideosPage({
             <p className="subtle-copy">{videoCopy.emptyHint}</p>
           </div>
         ) : (
-          <div className="table-grid">
-            <div className="table-row-header">
-              {videoCopy.columns.map((column) => (
-                <span key={column}>{column}</span>
-              ))}
-            </div>
+          <div className="review-video-grid">
             {videos.map((video) => {
               const growth = computeGrowthMetrics(video.previousSnapshot, video.latestSnapshot)
               const latestAiAnalysis = video.latestAiAnalysis
@@ -205,154 +242,190 @@ export default async function VideosPage({
                 latestAiAnalysis?.matchedTerms ?? [],
                 latestAiAnalysis?.evidenceSources ?? [],
               )
+              const captionSummary = summarizeText(video.caption ?? videoCopy.noCaption, 140)
+              const frameTextSummary = summarizeText(video.latestFrameTexts[0] ?? '', 140)
+              const frameTextFull = video.latestFrameTexts.join('\n')
+              const pageContextSummary = summarizeText(
+                pageContextCapture?.overlayText && pageContextCapture.overlayText !== 'none'
+                  ? pageContextCapture.overlayText
+                  : '',
+                140,
+              )
+              const aiSceneSummary = summarizeText(latestAiAnalysis?.sceneSummary ?? '', 140)
+              const aiFailureSummary = summarizeText(latestAiAnalysis?.failureReason ?? '', 120)
+              const selectedEvaluation = video.latestEvaluation?.evaluationStatus ?? null
 
               return (
-                <article key={video.id} className="table-row video-row">
-                  <div>
-                    <strong>{video.authorHandle ? `@${video.authorHandle}` : video.platformVideoId}</strong>
-                    <p className="subtle-copy">{video.caption ?? videoCopy.noCaption}</p>
-                    <div className="inline-meta">
-                      <span className="tag">
-                        {common.duration}: {video.durationSeconds ?? '—'}s
-                      </span>
+                <article key={video.id} className="review-video-card">
+                  <div className="review-video-evidence-panel">
+                    <div className="section-header">
+                      <div>
+                        <strong>{videoCopy.frameGallery}</strong>
+                        <p className="subtle-copy">
+                          {video.authorHandle ? `@${video.authorHandle}` : video.platformVideoId}
+                        </p>
+                      </div>
                       <StatusPill value={video.lastAccessState} locale={locale} />
                     </div>
-                  </div>
-                  <div>
-                    <p>
-                      {videoCopy.published}:{' '}
-                      {video.publishTimestamp
-                        ? new Date(video.publishTimestamp).toLocaleString(locale === 'zh-CN' ? 'zh-CN' : 'en-US')
-                        : '—'}
-                    </p>
-                    <p>
-                      {common.views}: {formatMetric(video.latestSnapshot?.viewCount ?? null)}
-                    </p>
-                    <p>
-                      {common.comments}: {formatMetric(video.latestSnapshot?.commentCount ?? null)}
-                    </p>
-                    <div>
-                      <p>{videoCopy.overlayText}:</p>
-                      {video.latestFrameTexts.length === 0 ? (
-                        <p className="subtle-copy">{videoCopy.noneOverlay}</p>
-                      ) : (
-                        video.latestFrameTexts.map((frameText) => (
-                          <p key={frameText} className="subtle-copy">
-                            {frameText}
-                          </p>
-                        ))
-                      )}
-                    </div>
-                    <div style={{ marginTop: 12 }}>
-                      <p>{videoCopy.frameGallery}:</p>
-                      {visibleFrames.length === 0 ? (
-                        <p className="subtle-copy">{videoCopy.noFrameImages}</p>
-                      ) : (
-                        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 8 }}>
-                          {visibleFrames.map((frame) => (
-                            <figure key={`${video.id}-${frame.frameIndex}-${frame.requestedSecond}`} style={{ margin: 0 }}>
-                              <Image
-                                src={buildFrameImageUrl(frame.imagePath!)}
-                                alt={`${video.platformVideoId} frame ${frame.frameIndex + 1}`}
-                                width={92}
-                                height={164}
-                                unoptimized
-                                style={{
-                                  width: 92,
-                                  height: 164,
-                                  objectFit: 'cover',
-                                  borderRadius: 12,
-                                  border: '1px solid var(--border-color)',
-                                  background: 'rgba(255,255,255,0.04)',
-                                }}
-                              />
-                              <figcaption className="subtle-copy" style={{ marginTop: 6, maxWidth: 92 }}>
-                                <div>F{frame.frameIndex + 1} · {frame.requestedSecond}s</div>
-                                <div>{videoCopy.frameCaptureStatusLabel}: {getStatusLabel(frame.captureStatus, locale)}</div>
-                                <div>{videoCopy.frameCaptureMethodLabel}: {frame.captureMethod ?? '—'}</div>
-                              </figcaption>
-                            </figure>
-                          ))}
-                        </div>
-                      )}
-                      {missingFrames.length ? (
-                        <div style={{ marginTop: 10 }}>
-                          <p className="subtle-copy">{videoCopy.frameCaptureMissingLabel}:</p>
-                          {missingFrames.map((frame) => (
-                            <p key={`${video.id}-missing-${frame.frameIndex}-${frame.requestedSecond}`} className="subtle-copy">
-                              F{frame.frameIndex + 1} · {frame.requestedSecond}s · {videoCopy.frameCaptureFailureLabel}: {frame.captureFailureReason ?? 'unknown'}
-                            </p>
-                          ))}
-                        </div>
-                      ) : null}
-                    </div>
-                    <div style={{ marginTop: 12 }}>
-                      <p>{videoCopy.pageContextTitle}:</p>
-                      {!pageContextCapture ? (
-                        <p className="subtle-copy">{videoCopy.pageContextNone}</p>
-                      ) : (
-                        <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start', flexWrap: 'wrap', marginTop: 8 }}>
+                    {visibleFrames.length === 0 ? (
+                      <div className="compact-empty-state">
+                        <p>{videoCopy.noFrameImages}</p>
+                      </div>
+                    ) : (
+                      <div className="review-evidence-gallery">
+                        {visibleFrames.map((frame) => (
+                          <figure key={`${video.id}-${frame.frameIndex}-${frame.requestedSecond}`} className="review-frame-figure">
+                            <FrameLightboxGallery
+                              title={locale === 'zh-CN' ? '截图预览' : 'Screenshot preview'}
+                              emptyLabel={videoCopy.noFrameImages}
+                              closeLabel={locale === 'zh-CN' ? '关闭' : 'Close'}
+                              frames={[
+                                {
+                                  id: `${video.id}-${frame.frameIndex}-${frame.requestedSecond}`,
+                                  imageUrl: buildFrameImageUrl(frame.imagePath!),
+                                  alt: `${video.platformVideoId} frame ${frame.frameIndex + 1}`,
+                                  label: `${video.platformVideoId} frame ${frame.frameIndex + 1}`,
+                                  meta: [`F${frame.frameIndex + 1}`, `${frame.requestedSecond}s`, getStatusLabel(frame.captureStatus, locale)],
+                                  thumbnailWidth: 132,
+                                  thumbnailHeight: 235,
+                                  lightboxWidth: 720,
+                                  lightboxHeight: 1280,
+                                  thumbnailClassName: 'review-video-frame-thumb',
+                                },
+                              ]}
+                            />
+                            <figcaption className="subtle-copy">
+                              F{frame.frameIndex + 1} · {frame.requestedSecond}s · {getStatusLabel(frame.captureStatus, locale)}
+                            </figcaption>
+                          </figure>
+                        ))}
+                      </div>
+                    )}
+                    {pageContextCapture ? (
+                      <div className="review-page-context">
+                        <strong>{videoCopy.pageContextTitle}</strong>
+                        <div className="review-page-context-row">
                           {pageContextCapture.imagePath ? (
-                            <Image
-                              src={buildFrameImageUrl(pageContextCapture.imagePath)}
-                              alt={`${video.platformVideoId} page context`}
-                              width={180}
-                              height={102}
-                              unoptimized
-                              style={{
-                                width: 180,
-                                height: 102,
-                                objectFit: 'cover',
-                                borderRadius: 12,
-                                border: '1px solid var(--border-color)',
-                                background: 'rgba(255,255,255,0.04)',
-                              }}
+                            <FrameLightboxGallery
+                              title={locale === 'zh-CN' ? '页面上下文截图' : 'Page context screenshot'}
+                              emptyLabel={videoCopy.pageContextNone}
+                              closeLabel={locale === 'zh-CN' ? '关闭' : 'Close'}
+                              frames={[
+                                {
+                                  id: `${video.id}-page-context`,
+                                  imageUrl: buildFrameImageUrl(pageContextCapture.imagePath),
+                                  alt: `${video.platformVideoId} page context`,
+                                  label: `${video.platformVideoId} page context`,
+                                  meta: [getStatusLabel(pageContextCapture.captureStatus, locale)],
+                                  thumbnailWidth: 180,
+                                  thumbnailHeight: 102,
+                                  lightboxWidth: 960,
+                                  lightboxHeight: 540,
+                                  thumbnailClassName: 'review-video-context-thumb',
+                                },
+                              ]}
                             />
                           ) : null}
-                          <div style={{ maxWidth: 320 }}>
-                            <p className="subtle-copy">{pageContextCapture.overlayText || videoCopy.pageContextNone}</p>
+                          <div>
+                            <p className="subtle-copy">{pageContextSummary || videoCopy.pageContextNone}</p>
                             <p className="subtle-copy">{videoCopy.frameCaptureStatusLabel}: {getStatusLabel(pageContextCapture.captureStatus, locale)}</p>
-                            <p className="subtle-copy">{videoCopy.frameCaptureMethodLabel}: {pageContextCapture.captureMethod ?? '—'}</p>
                             {pageContextCapture.captureFailureReason ? (
-                              <p className="subtle-copy">{videoCopy.frameCaptureFailureLabel}: {pageContextCapture.captureFailureReason}</p>
+                              <details>
+                                <summary>{videoCopy.frameCaptureFailureLabel}</summary>
+                                <p className="subtle-copy">{pageContextCapture.captureFailureReason}</p>
+                              </details>
                             ) : null}
                           </div>
                         </div>
+                      </div>
+                    ) : null}
+                    {missingFrames.length ? (
+                      <details className="review-summary-details">
+                        <summary>{videoCopy.frameCaptureMissingLabel}: {missingFrames.length}</summary>
+                        {missingFrames.map((frame) => (
+                          <p key={`${video.id}-missing-${frame.frameIndex}-${frame.requestedSecond}`} className="subtle-copy">
+                            F{frame.frameIndex + 1} · {frame.requestedSecond}s · {videoCopy.frameCaptureFailureLabel}: {frame.captureFailureReason ?? 'unknown'}
+                          </p>
+                        ))}
+                      </details>
+                    ) : null}
+                  </div>
+
+                  <div className="review-video-summary-panel">
+                    <strong>{video.authorHandle ? `@${video.authorHandle}` : video.platformVideoId}</strong>
+                    <p className="subtle-copy">{captionSummary}</p>
+                    {video.caption && captionSummary !== video.caption ? (
+                      <details className="review-summary-details">
+                        <summary>{locale === 'zh-CN' ? '展开完整文案' : 'Open full caption'}</summary>
+                        <p className="subtle-copy">{video.caption}</p>
+                      </details>
+                    ) : null}
+                    <div className="inline-meta">
+                      <span className="tag">{common.duration}: {video.durationSeconds ?? '—'}s</span>
+                      <span className="tag">{common.views}: {formatMetric(video.latestSnapshot?.viewCount ?? null)}</span>
+                      <span className="tag">{common.comments}: {formatMetric(video.latestSnapshot?.commentCount ?? null)}</span>
+                    </div>
+                    <div className="review-summary-grid">
+                      <span>{videoCopy.published}: {video.publishTimestamp ? new Date(video.publishTimestamp).toLocaleString(locale === 'zh-CN' ? 'zh-CN' : 'en-US') : '—'}</span>
+                      <span>{videoCopy.viewDelta}: {formatMetric(growth.viewDelta)}</span>
+                      <span>{common.ratio}: {growth.viewRatio ?? '—'}</span>
+                      <span>{videoCopy.likeDelta}: {formatMetric(growth.likeDelta)}</span>
+                      <span>{videoCopy.commentDelta}: {formatMetric(growth.commentDelta)}</span>
+                    </div>
+                    <div>
+                      <strong>{videoCopy.overlayText}</strong>
+                      {frameTextSummary ? (
+                        <p className="subtle-copy">{frameTextSummary}</p>
+                      ) : (
+                        <p className="subtle-copy">{videoCopy.noneOverlay}</p>
                       )}
-                    </div>
-                  </div>
-                  <div>
-                    <p>
-                      {videoCopy.viewDelta}: {formatMetric(growth.viewDelta)}
-                    </p>
-                    <p>
-                      {common.ratio}: {growth.viewRatio ?? '—'}
-                    </p>
-                    <p>
-                      {videoCopy.likeDelta}: {formatMetric(growth.likeDelta)}
-                    </p>
-                    <p>
-                      {videoCopy.commentDelta}: {formatMetric(growth.commentDelta)}
-                    </p>
-                    <div style={{ marginTop: 12 }}>
-                      <p>{videoCopy.aiStatusLabel}: {latestAiAnalysis ? latestAiAnalysis.analysisStatus : videoCopy.aiMissing}</p>
-                      <p>{videoCopy.aiProviderLabel}: {latestAiAnalysis?.providerLabel ?? latestAiAnalysis?.providerMode ?? '—'}</p>
-                      <p>{videoCopy.aiGeneratedLabel}: {getAiGeneratedLabel(latestAiAnalysis?.isAiGenerated ?? null, videoCopy)}</p>
-                      <p>{videoCopy.aiSceneSummary}: {latestAiAnalysis?.sceneSummary ?? '—'}</p>
-                      <p>{videoCopy.aiEvidenceSources}: {latestAiAnalysis?.evidenceSources.join(', ') || '—'}</p>
-                      <p>{videoCopy.evidenceAgreementLabel}: {getEvidenceAgreementLabel(evidenceAgreement.status, videoCopy)}</p>
-                      {evidenceAgreement.supportedTerms.length ? (
-                        <p className="subtle-copy">{videoCopy.evidenceSupportedTerms}: {evidenceAgreement.supportedTerms.join(', ')}</p>
-                      ) : null}
-                      {evidenceAgreement.missingTerms.length ? (
-                        <p className="subtle-copy">{videoCopy.evidenceMissingTerms}: {evidenceAgreement.missingTerms.join(', ')}</p>
-                      ) : null}
-                      {latestAiAnalysis?.failureReason ? (
-                        <p className="subtle-copy">{videoCopy.aiFailureReason}: {latestAiAnalysis.failureReason}</p>
+                      {frameTextFull && frameTextSummary !== frameTextFull ? (
+                        <details className="review-summary-details">
+                          <summary>{locale === 'zh-CN' ? '展开完整 OCR 文本' : 'Open full OCR text'}</summary>
+                          <p className="subtle-copy">{frameTextFull}</p>
+                        </details>
                       ) : null}
                     </div>
                   </div>
-                  <div>
+
+                  <div className="review-video-ai-panel">
+                    <strong>{videoCopy.aiStatusLabel}: {latestAiAnalysis ? latestAiAnalysis.analysisStatus : videoCopy.aiMissing}</strong>
+                    <div className="review-summary-grid">
+                      <span>{videoCopy.aiProviderLabel}: {latestAiAnalysis?.providerLabel ?? latestAiAnalysis?.providerMode ?? '—'}</span>
+                      <span>{videoCopy.aiGeneratedLabel}: {getAiGeneratedLabel(latestAiAnalysis?.isAiGenerated ?? null, videoCopy)}</span>
+                      <span>{videoCopy.evidenceAgreementLabel}: {getEvidenceAgreementLabel(evidenceAgreement.status, videoCopy)}</span>
+                    </div>
+                    <p className="subtle-copy">{aiSceneSummary || '—'}</p>
+                    {latestAiAnalysis?.sceneSummary && aiSceneSummary !== latestAiAnalysis.sceneSummary ? (
+                      <details className="review-summary-details">
+                        <summary>{videoCopy.aiSceneSummary}</summary>
+                        <p className="subtle-copy">{latestAiAnalysis.sceneSummary}</p>
+                      </details>
+                    ) : null}
+                    {latestAiAnalysis?.evidenceSources.length ? (
+                      <details className="review-summary-details">
+                        <summary>{videoCopy.aiEvidenceSources}</summary>
+                        <p className="subtle-copy">{latestAiAnalysis.evidenceSources.join(', ')}</p>
+                      </details>
+                    ) : null}
+                    {evidenceAgreement.supportedTerms.length ? (
+                      <p className="subtle-copy">{videoCopy.evidenceSupportedTerms}: {evidenceAgreement.supportedTerms.join(', ')}</p>
+                    ) : null}
+                    {evidenceAgreement.missingTerms.length ? (
+                      <details className="review-summary-details">
+                        <summary>{videoCopy.evidenceMissingTerms}</summary>
+                        <p className="subtle-copy">{evidenceAgreement.missingTerms.join(', ')}</p>
+                      </details>
+                    ) : null}
+                    {latestAiAnalysis?.failureReason ? (
+                      <details className="review-summary-details">
+                        <summary>{videoCopy.aiFailureReason}: {aiFailureSummary}</summary>
+                        <p className="subtle-copy">{latestAiAnalysis.failureReason}</p>
+                      </details>
+                    ) : null}
+                  </div>
+
+                  <div className="review-video-review-panel">
                     <div className="inline-meta">
                       {video.evidenceTags.map((tag) => (
                         <span key={tag} className="tag tag-evidence">
@@ -370,21 +443,23 @@ export default async function VideosPage({
                         </span>
                       ))}
                     </div>
-                    <div style={{ marginTop: 12 }}>
+                    <div>
                       <p>{videoCopy.aiMatchedTerms}:</p>
                       {latestAiAnalysis?.matchedTerms.length ? (
-                        latestAiAnalysis.matchedTerms.map((tag) => (
-                          <span key={tag} className="tag tag-evidence" style={{ marginRight: 8 }}>
-                            {tag}
-                          </span>
-                        ))
+                        <div className="inline-meta">
+                          {latestAiAnalysis.matchedTerms.map((tag) => (
+                            <span key={tag} className="tag tag-evidence">
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
                       ) : (
                         <p className="subtle-copy">{videoCopy.aiNoMatchedTerms}</p>
                       )}
                     </div>
-                    <div style={{ marginTop: 12 }}>
+                    <div>
                       <p>
-                        {videoCopy.evaluationTitle}: {getEvaluationLabel(video.latestEvaluation?.evaluationStatus ?? null, videoCopy)}
+                        {videoCopy.evaluationTitle}: {getEvaluationLabel(selectedEvaluation, videoCopy)}
                       </p>
                       <p className="subtle-copy">Workflow: {video.latestTaskCandidate?.workflowState ?? '—'}</p>
                       {video.latestEvaluation ? (
@@ -393,18 +468,34 @@ export default async function VideosPage({
                           {new Date(video.latestEvaluation.createdAt).toLocaleString(locale === 'zh-CN' ? 'zh-CN' : 'en-US')}
                         </p>
                       ) : null}
-                      <form action={saveAnalysisEvaluationAction} className="inline-meta" style={{ marginTop: 8, gap: 8 }}>
+                      <form action={saveAnalysisEvaluationAction} className="inline-meta review-action-group">
                         <input type="hidden" name="videoId" value={video.id} />
                         <input type="hidden" name="candidateId" value={video.latestTaskCandidate?.id ?? ''} />
-                        <button type="submit" name="evaluationStatus" value="accepted" className="secondary-button">
+                        <input type="hidden" name="returnTo" value={videoReturnTo} />
+                        <PendingSubmitButton
+                          name="evaluationStatus"
+                          value="accepted"
+                          className={`secondary-button ${selectedEvaluation === 'accepted' ? 'button-selected' : ''}`}
+                          pendingLabel={actionPendingLabel}
+                        >
                           {videoCopy.markAccepted}
-                        </button>
-                        <button type="submit" name="evaluationStatus" value="rejected" className="secondary-button">
+                        </PendingSubmitButton>
+                        <PendingSubmitButton
+                          name="evaluationStatus"
+                          value="rejected"
+                          className={`secondary-button ${selectedEvaluation === 'rejected' ? 'button-selected' : ''}`}
+                          pendingLabel={actionPendingLabel}
+                        >
                           {videoCopy.markRejected}
-                        </button>
-                        <button type="submit" name="evaluationStatus" value="uncertain" className="secondary-button">
+                        </PendingSubmitButton>
+                        <PendingSubmitButton
+                          name="evaluationStatus"
+                          value="uncertain"
+                          className={`secondary-button ${selectedEvaluation === 'uncertain' ? 'button-selected' : ''}`}
+                          pendingLabel={actionPendingLabel}
+                        >
                           {videoCopy.markUncertain}
-                        </button>
+                        </PendingSubmitButton>
                       </form>
                     </div>
                   </div>
@@ -417,7 +508,3 @@ export default async function VideosPage({
     </div>
   )
 }
-
-
-
-

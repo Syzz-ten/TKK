@@ -26,14 +26,16 @@ import {
   processPerVideoEvidence,
 } from '../src/lib/crawl/per-video-evidence'
 import { applyLiveLoopEvidenceGate } from '../src/lib/crawl/live-loop-evidence-gate'
+import { planDuplicateVideoEncounter } from '../src/lib/crawl/continuation-deduplication'
 import {
   appendCrawlSessionEvent,
   createRunOwnedEvidenceSnapshotForCandidate,
+  findTaskCandidateForSourcingTaskPlatformVideo,
   getCrawlSessionById,
   getSessionProfileById,
   getSourcingTaskById,
   getTaskPresetById,
-  listQueuedCandidatesForSourcingTask,
+  listEvidenceBacklogCandidatesForSourcingTask,
   recordVideoEncounter,
   updateCrawlSessionStatus,
   updateSessionProfileLoginState,
@@ -47,14 +49,53 @@ import {
   inferTikTokSessionState,
   resolvePersistedTikTokSessionState,
 } from '../src/lib/tiktok/session-state'
+import {
+  attemptTikTokPlaybackRecovery,
+  createPlaybackRecoveryState,
+  didPlaybackRecover,
+  getPlaybackRecoveryDecision,
+  MAX_PLAYBACK_RECOVERY_ATTEMPTS,
+  markPlaybackRecoveryAttempt,
+  updatePlaybackRecoveryState,
+} from '../src/lib/tiktok/playback-recovery'
 import { extractCurrentTikTokVideo } from '../src/lib/tiktok/extract-current-video'
 import {
   advanceToNextTikTokVideo,
   formatAdvanceFailureMessage,
   getAdvanceRetryDelayMs,
 } from '../src/lib/tiktok/player-navigation'
+import type { AnalysisProfileSnapshot } from '../src/lib/types'
 
 ensureScriptEnvLoaded()
+
+function parseAnalysisProfileSnapshot(snapshotJson: string | null | undefined): AnalysisProfileSnapshot | null {
+  if (!snapshotJson) {
+    return null
+  }
+
+  try {
+    const parsed = JSON.parse(snapshotJson) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null
+    }
+    if (typeof parsed.id !== 'string' || typeof parsed.name !== 'string') {
+      return null
+    }
+
+    return {
+      id: parsed.id,
+      name: parsed.name,
+      description: typeof parsed.description === 'string' ? parsed.description : '',
+      promptInstructions:
+        typeof parsed.promptInstructions === 'string' ? parsed.promptInstructions : '',
+      jsonSchemaHint: typeof parsed.jsonSchemaHint === 'string' ? parsed.jsonSchemaHint : '',
+      acceptanceNotes: typeof parsed.acceptanceNotes === 'string' ? parsed.acceptanceNotes : '',
+      isDefault: parsed.isDefault === true,
+    }
+  } catch {
+    return null
+  }
+}
 
 function buildAdvanceSuccessMessage(previousVideoId: string, method: string | null, nextVideoId: string | null) {
   return `Advanced from ${previousVideoId} using ${method ?? 'unknown-method'}. Next visible video: ${nextVideoId ?? 'unknown'}.`
@@ -129,11 +170,26 @@ function buildPlaybackStabilityMessage(reason: ReturnType<typeof assessTikTokPla
       return `Waiting for ${target} because the playback video element is not visible yet.`
     case 'video_not_buffered':
       return `Waiting for ${target} because the video frame has not buffered enough to begin processing.`
+    case 'video_paused':
+      return `Waiting for ${target} because the video element is paused. The runner will resample before attempting playback recovery.`
+    case 'video_time_stalled':
+      return `Waiting for ${target} because playback time is not advancing. The runner will resample before attempting playback recovery.`
     case 'ready':
       return `Playback for ${target} is stable and ready.`
     default:
       return `Waiting for ${target} to stabilize before advancing.`
   }
+}
+
+function buildVideoPlaybackUnrecoveredMessage(
+  reason: 'video_paused' | 'video_time_stalled',
+  platformVideoId: string,
+) {
+  const cause =
+    reason === 'video_paused'
+      ? 'the video stayed paused'
+      : 'the video playback time did not advance'
+  return `Video playback did not recover for ${platformVideoId}: ${cause} after bounded play-button/video-center click attempts.`
 }
 
 
@@ -244,12 +300,13 @@ async function enrichQueuedCandidates(input: {
   sessionProfile: NonNullable<ReturnType<typeof getSessionProfileById>>
   keywordText: string
   preset: ReturnType<typeof getTaskPresetById>
+  analysisProfile: AnalysisProfileSnapshot | null
   phaseLabel?: 'resume_backlog' | 'post_collection'
 }) {
-  const { crawlSessionId, sourcingTaskId, sessionProfile, keywordText, preset } = input
-  const queuedCandidates = listQueuedCandidatesForSourcingTask(sourcingTaskId, 200)
-  if (queuedCandidates.length === 0) {
-    appendCrawlSessionEvent(crawlSessionId, 'enrichment_skipped', 'No queued candidates were waiting for enrichment.')
+  const { crawlSessionId, sourcingTaskId, sessionProfile, keywordText, preset, analysisProfile } = input
+  const backlogCandidates = listEvidenceBacklogCandidatesForSourcingTask(sourcingTaskId, 200)
+  if (backlogCandidates.length === 0) {
+    appendCrawlSessionEvent(crawlSessionId, 'enrichment_skipped', 'No retry-needed or queued candidates were waiting for enrichment.')
     return {
       outcome: 'completed' as const,
       message: null,
@@ -260,7 +317,7 @@ async function enrichQueuedCandidates(input: {
   let controllerPage = input.page
   const initialAvailability = getCurrentEnrichmentAvailability(controllerPage)
   const initialRecoveryPlan = buildBacklogRecoveryExecutionPlan({
-    queuedBacklogCount: queuedCandidates.length,
+    queuedBacklogCount: backlogCandidates.length,
     availability: initialAvailability,
   })
 
@@ -270,16 +327,16 @@ async function enrichQueuedCandidates(input: {
       sessionProfile,
       keywordText,
       processedCount: 0,
-      remainingQueuedCount: queuedCandidates.length,
+      remainingQueuedCount: backlogCandidates.length,
       failureCode: initialAvailability.code as EnrichmentSessionLossCode,
       failureDetail: initialAvailability.message,
     })
 
     if (!recovered.ok) {
       const resultPlan = buildBacklogRecoveryResultPlan({
-        queuedBacklogCount: queuedCandidates.length,
+        queuedBacklogCount: backlogCandidates.length,
         processedCount: 0,
-        remainingQueuedCount: queuedCandidates.length,
+        remainingQueuedCount: backlogCandidates.length,
         stage: 'before_start',
         recovered: false,
       })
@@ -303,15 +360,15 @@ async function enrichQueuedCandidates(input: {
     crawlSessionId,
     'enrichment_started',
     input.phaseLabel === 'resume_backlog'
-      ? `Resuming queued backlog first. Starting sequential enrichment for ${queuedCandidates.length} queued candidates on a dedicated enrichment page.`
-      : `Starting sequential enrichment for ${queuedCandidates.length} queued candidates on a dedicated enrichment page.`,
+      ? `Resuming retry-needed/queued backlog first. Starting sequential enrichment for ${backlogCandidates.length} backlog candidates on a dedicated enrichment page.`
+      : `Starting sequential enrichment for ${backlogCandidates.length} retry-needed/queued backlog candidates on a dedicated enrichment page.`,
   )
 
   const frameTimestamps = preset?.frameTimestamps?.length ? preset.frameTimestamps : [1, 3, 8]
   let processedCount = 0
 
-  for (let index = 0; index < queuedCandidates.length; index += 1) {
-    const entry = queuedCandidates[index]
+  for (let index = 0; index < backlogCandidates.length; index += 1) {
+    const entry = backlogCandidates[index]
     const latestTask = getSourcingTaskById(sourcingTaskId)
     if (!latestTask) {
       break
@@ -329,10 +386,31 @@ async function enrichQueuedCandidates(input: {
     updateTaskCandidateWorkflowState({
       candidateId: entry.candidate.id,
       workflowState: 'enriching',
-      stateReason: 'Sequential enrichment started.',
+      stateReason:
+        entry.candidate.workflowState === 'retry_needed'
+          ? 'Recovery enrichment started for retry-needed candidate.'
+          : 'Sequential enrichment started.',
       latestCrawlSessionId: crawlSessionId,
       lastSnapshotId: entry.candidate.lastSnapshotId,
     })
+    if (entry.candidate.workflowState === 'retry_needed') {
+      appendCrawlSessionEvent(
+        crawlSessionId,
+        'candidate_retry_recovery_started',
+        `Retry-needed candidate ${entry.platformVideoId} is being reprocessed from backlog before new collection.`,
+        buildPerVideoEventData(
+          {
+            platformVideoId: entry.platformVideoId,
+            candidateId: entry.candidate.id,
+            snapshotId: entry.candidate.lastSnapshotId ?? '',
+            sourcePhase: input.phaseLabel ?? 'post_collection',
+          },
+          {
+            workflowState: 'retry_needed',
+          },
+        ),
+      )
+    }
 
     let candidateProcessed = false
     while (!candidateProcessed) {
@@ -345,16 +423,16 @@ async function enrichQueuedCandidates(input: {
             keywordText,
             platformVideoId: entry.platformVideoId,
             processedCount,
-            remainingQueuedCount: queuedCandidates.length - index,
+            remainingQueuedCount: backlogCandidates.length - index,
             failureCode: availabilityBeforeCandidate.code as EnrichmentSessionLossCode,
             failureDetail: availabilityBeforeCandidate.message,
           })
 
           if (!recovered.ok) {
             const resultPlan = buildBacklogRecoveryResultPlan({
-              queuedBacklogCount: queuedCandidates.length,
+              queuedBacklogCount: backlogCandidates.length,
               processedCount,
-              remainingQueuedCount: queuedCandidates.length - index,
+              remainingQueuedCount: backlogCandidates.length - index,
               stage: 'during_candidate',
               recovered: false,
             })
@@ -425,6 +503,7 @@ async function enrichQueuedCandidates(input: {
             aiProviderMode: preset?.aiProviderMode ?? 'off',
             requireAi: false,
             keywordContext: keywordText,
+            analysisProfile,
           })
           processedCount += 1
           candidateProcessed = true
@@ -447,7 +526,7 @@ async function enrichQueuedCandidates(input: {
             keywordText,
             platformVideoId: entry.platformVideoId,
             processedCount,
-            remainingQueuedCount: queuedCandidates.length - index - 1,
+            remainingQueuedCount: backlogCandidates.length - index - 1,
             failureCode: loss.code,
             failureDetail: loss.detail,
           })
@@ -536,6 +615,7 @@ async function main() {
   }
 
   const preset = crawlSession.presetId ? getTaskPresetById(crawlSession.presetId) : null
+  const analysisProfile = parseAnalysisProfileSnapshot(crawlSession.analysisProfileSnapshotJson)
   const initialUrl = buildTikTokSearchUrl(crawlSession.keywordText)
 
   updateCrawlSessionStatus(crawlSessionId, 'launching_browser', {
@@ -582,6 +662,7 @@ async function main() {
     let lastPlaybackStabilitySignature: string | null = null
     let stablePlaybackVideoId: string | null = null
     let stablePlaybackReadyPasses = 0
+    let playbackRecoveryState = createPlaybackRecoveryState()
     let sessionMarkedReady = sessionProfile.loginState === 'ready'
     let blockingTerminalStatus: 'paused' | 'awaiting_manual_login' | null = null
     let blockingTerminalMessage: string | null = null
@@ -618,11 +699,11 @@ async function main() {
     }
 
     const initialTask = getSourcingTaskById(crawlSession.sourcingTaskId)
-    const initialQueuedBacklog = crawlSession.sourcingTaskId
-      ? listQueuedCandidatesForSourcingTask(crawlSession.sourcingTaskId, 500)
+    const initialEvidenceBacklog = crawlSession.sourcingTaskId
+      ? listEvidenceBacklogCandidatesForSourcingTask(crawlSession.sourcingTaskId, 500)
       : []
     const backlogEntryPlan = buildBacklogRecoveryExecutionPlan({
-      queuedBacklogCount: initialQueuedBacklog.length,
+      queuedBacklogCount: initialEvidenceBacklog.length,
       availability: getCurrentEnrichmentAvailability(page),
     })
 
@@ -630,7 +711,7 @@ async function main() {
       appendCrawlSessionEvent(
         crawlSessionId,
         'queued_backlog_detected',
-        `Found ${initialQueuedBacklog.length} queued candidates from the same sourcing task before starting new collection. Resuming backlog first.`,
+        `Found ${initialEvidenceBacklog.length} retry-needed/queued backlog candidates from the same sourcing task before starting new collection. Resuming backlog first.`,
       )
 
       const backlogEnrichmentResult = await enrichQueuedCandidates({
@@ -640,6 +721,7 @@ async function main() {
         sessionProfile,
         keywordText: crawlSession.keywordText,
         preset,
+        analysisProfile,
         phaseLabel: 'resume_backlog',
       })
 
@@ -746,6 +828,7 @@ async function main() {
       if (!currentVideo.platformVideoId || !currentVideo.url) {
         stablePlaybackVideoId = null
         stablePlaybackReadyPasses = 0
+        playbackRecoveryState = createPlaybackRecoveryState()
         lastPlaybackStabilitySignature = null
         const currentPageUrl = page.url()
 
@@ -795,11 +878,25 @@ async function main() {
         continue
       }
 
+      const previousPlaybackSample =
+        playbackRecoveryState.platformVideoId === currentVideo.platformVideoId
+          ? {
+              platformVideoId: playbackRecoveryState.platformVideoId,
+              videoCurrentTime: playbackRecoveryState.lastCurrentTime,
+            }
+          : null
       const playbackStability = assessTikTokPlaybackStability({
         inferredState: sessionState,
         sample: sessionSample,
         platformVideoId: currentVideo.platformVideoId,
+        previousPlaybackSample,
       })
+      const recoveryObservation = updatePlaybackRecoveryState(playbackRecoveryState, {
+        platformVideoId: currentVideo.platformVideoId,
+        videoPaused: sessionSample.videoPaused,
+        videoCurrentTime: sessionSample.videoCurrentTime,
+      })
+      playbackRecoveryState = recoveryObservation.state
 
       if (!playbackStability.ready) {
         stablePlaybackVideoId = null
@@ -814,6 +911,95 @@ async function main() {
           })
           appendCrawlSessionEvent(crawlSessionId, 'waiting_for_video_stability', stabilityMessage)
           lastPlaybackStabilitySignature = stabilitySignature
+        }
+
+        if (playbackStability.reason === 'video_paused' || playbackStability.reason === 'video_time_stalled') {
+          const recoveryDecision = getPlaybackRecoveryDecision(playbackRecoveryState, playbackStability.reason)
+          if (recoveryDecision.action === 'failed') {
+            const failureMessage = buildVideoPlaybackUnrecoveredMessage(
+              recoveryDecision.reason,
+              currentVideo.platformVideoId,
+            )
+            updateCrawlSessionStatus(crawlSessionId, 'paused', {
+              progressNote: failureMessage,
+              lastErrorText: failureMessage,
+              finished: true,
+            })
+            updateSourcingTaskStatus(crawlSession.sourcingTaskId, 'active', {
+              progressNote: failureMessage,
+            })
+            appendCrawlSessionEvent(crawlSessionId, 'video_playback_unrecovered', failureMessage, {
+              platformVideoId: currentVideo.platformVideoId,
+              sourcePhase: 'live_loop',
+              failureReason: recoveryDecision.reason,
+            })
+            return
+          }
+
+          if (recoveryDecision.action === 'attempt') {
+            const beforeCurrentTime = sessionSample.videoCurrentTime
+            playbackRecoveryState = markPlaybackRecoveryAttempt(playbackRecoveryState)
+            appendCrawlSessionEvent(
+              crawlSessionId,
+              'video_playback_recovery_attempted',
+              `Attempting playback recovery for ${currentVideo.platformVideoId} using ${recoveryDecision.method}. Attempt ${playbackRecoveryState.recoveryAttempts}.`,
+              {
+                platformVideoId: currentVideo.platformVideoId,
+                sourcePhase: 'live_loop',
+                failureReason: recoveryDecision.reason,
+                recoveryMethod: recoveryDecision.method,
+                recoveryAttempts: playbackRecoveryState.recoveryAttempts,
+              },
+            )
+
+            const attemptResult = await attemptTikTokPlaybackRecovery(page, recoveryDecision.method)
+            await page.waitForTimeout(850)
+            const recoveredSample = await collectTikTokSessionStateSample(page)
+            const recovered = didPlaybackRecover({
+              beforeCurrentTime,
+              afterCurrentTime: recoveredSample.videoCurrentTime,
+              afterPaused: recoveredSample.videoPaused,
+            })
+
+            if (recovered) {
+              appendCrawlSessionEvent(
+                crawlSessionId,
+                'video_playback_recovered',
+                `Playback recovered for ${currentVideo.platformVideoId} after ${recoveryDecision.method} (${attemptResult.clicked ? 'clicked' : 'no visible target clicked'}).`,
+                {
+                  platformVideoId: currentVideo.platformVideoId,
+                  sourcePhase: 'live_loop',
+                  recoveryMethod: recoveryDecision.method,
+                  recoveryAttempts: playbackRecoveryState.recoveryAttempts,
+                },
+              )
+              playbackRecoveryState = createPlaybackRecoveryState()
+              lastPlaybackStabilitySignature = null
+              await page.waitForTimeout(450)
+              continue
+            }
+
+            if (playbackRecoveryState.recoveryAttempts >= MAX_PLAYBACK_RECOVERY_ATTEMPTS) {
+              const failureMessage = buildVideoPlaybackUnrecoveredMessage(
+                recoveryDecision.reason,
+                currentVideo.platformVideoId,
+              )
+              updateCrawlSessionStatus(crawlSessionId, 'paused', {
+                progressNote: failureMessage,
+                lastErrorText: failureMessage,
+                finished: true,
+              })
+              updateSourcingTaskStatus(crawlSession.sourcingTaskId, 'active', {
+                progressNote: failureMessage,
+              })
+              appendCrawlSessionEvent(crawlSessionId, 'video_playback_unrecovered', failureMessage, {
+                platformVideoId: currentVideo.platformVideoId,
+                sourcePhase: 'live_loop',
+                failureReason: recoveryDecision.reason,
+              })
+              return
+            }
+          }
         }
 
         await page.waitForTimeout(700)
@@ -850,6 +1036,91 @@ async function main() {
       lastPlaybackStabilitySignature = null
 
       lastWaitingState = null
+      const existingCandidate = findTaskCandidateForSourcingTaskPlatformVideo({
+        sourcingTaskId: crawlSession.sourcingTaskId,
+        platformVideoId: currentVideo.platformVideoId,
+      })
+      const duplicateDecision = planDuplicateVideoEncounter(existingCandidate)
+
+      if (
+        duplicateDecision.action === 'skip_existing' &&
+        existingCandidate?.candidateId &&
+        existingCandidate.videoId
+      ) {
+        const duplicateEventData = buildPerVideoEventData(
+          {
+            platformVideoId: currentVideo.platformVideoId,
+            candidateId: existingCandidate.candidateId,
+            snapshotId: existingCandidate.lastSnapshotId ?? '',
+            sourcePhase: 'live_loop',
+          },
+          {
+            workflowState: existingCandidate.workflowState,
+            ocrStatus: 'skipped',
+            analysisStatus: 'skipped',
+          },
+        )
+        appendCrawlSessionEvent(
+          crawlSessionId,
+          'duplicate_video_skipped',
+          `Skipped duplicate video ${currentVideo.platformVideoId}; candidate ${existingCandidate.candidateId} is already ${existingCandidate.workflowState}.`,
+          {
+            ...duplicateEventData,
+            duplicateHandling: 'completed_candidate_skipped',
+            existingWorkflowState: existingCandidate.workflowState,
+          },
+        )
+
+        lastAdvanceFailureSignature = null
+        const advanceResult = await advanceToNextTikTokVideo(page, currentVideo.platformVideoId)
+        if (advanceResult.advanced) {
+          appendCrawlSessionEvent(
+            crawlSessionId,
+            'advanced_video',
+            buildAdvanceSuccessMessage(currentVideo.platformVideoId, advanceResult.method, advanceResult.nextVideoId),
+            duplicateEventData,
+          )
+          stablePlaybackVideoId = null
+          stablePlaybackReadyPasses = 0
+          playbackRecoveryState = createPlaybackRecoveryState()
+          await page.waitForTimeout(getAdvanceRetryDelayMs(advanceResult))
+          continue
+        }
+
+        const failureMessage = formatAdvanceFailureMessage(currentVideo.platformVideoId, advanceResult)
+        const failureSignature = `${currentVideo.platformVideoId}:${advanceResult.failureCode ?? 'unknown'}:${advanceResult.attemptedMethods.join('|')}`
+        if (lastAdvanceFailureSignature !== failureSignature) {
+          appendCrawlSessionEvent(crawlSessionId, 'advance_failed', failureMessage, duplicateEventData)
+          lastAdvanceFailureSignature = failureSignature
+        }
+
+        if (advanceResult.failureCode === 'page_closed') {
+          break
+        }
+
+        await page.waitForTimeout(getAdvanceRetryDelayMs(advanceResult))
+        continue
+      }
+
+      if (duplicateDecision.action === 'retry_existing' && existingCandidate?.candidateId) {
+        appendCrawlSessionEvent(
+          crawlSessionId,
+          'duplicate_video_retrying',
+          `Duplicate video ${currentVideo.platformVideoId} belongs to retry-needed candidate ${existingCandidate.candidateId}; creating recovery-owned evidence instead of treating it as a fresh duplicate.`,
+          buildPerVideoEventData(
+            {
+              platformVideoId: currentVideo.platformVideoId,
+              candidateId: existingCandidate.candidateId,
+              snapshotId: existingCandidate.lastSnapshotId ?? '',
+              sourcePhase: 'live_loop',
+            },
+            {
+              workflowState: 'retry_needed',
+            },
+          ),
+        )
+      }
+
       const result = recordVideoEncounter({
         crawlSessionId,
         keyword: latestCrawlSession.keywordText,
@@ -923,6 +1194,7 @@ async function main() {
         aiProviderMode: preset?.aiProviderMode ?? 'off',
         requireAi: true,
         keywordContext: latestCrawlSession.keywordText,
+        analysisProfile,
       })
 
       const advanceEventData = buildPerVideoEventData(
@@ -966,6 +1238,7 @@ async function main() {
         )
         stablePlaybackVideoId = null
         stablePlaybackReadyPasses = 0
+        playbackRecoveryState = createPlaybackRecoveryState()
         await page.waitForTimeout(getAdvanceRetryDelayMs(advanceResult))
       } else {
         const failureMessage = formatAdvanceFailureMessage(currentVideo.platformVideoId, advanceResult)
@@ -1037,6 +1310,7 @@ async function main() {
         sessionProfile,
         keywordText: crawlSession.keywordText,
         preset,
+        analysisProfile,
       })
       page = enrichmentResult.page
     }

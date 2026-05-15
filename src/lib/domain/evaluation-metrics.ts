@@ -2,6 +2,7 @@ import type { AnalysisEvaluationStatus, ReviewVideoRow } from '@/lib/types'
 
 export type EvaluationStatusFilter = 'all' | 'accepted' | 'rejected' | 'uncertain' | 'unevaluated'
 export type EvaluationProviderFilter = 'all' | 'local' | 'cloud' | 'none'
+export type EvaluationTaskFilter = 'all' | 'unassigned' | string
 
 export interface EvaluationSummary {
   total: number
@@ -83,6 +84,23 @@ export function matchesEvaluationProviderFilter(
   return providerMode === filter
 }
 
+export function matchesEvaluationTaskFilter(
+  video: ReviewVideoRow,
+  filter: EvaluationTaskFilter,
+) {
+  if (filter === 'all') {
+    return true
+  }
+
+  const sourcingTaskId = video.latestTaskCandidate?.sourcingTaskId ?? null
+
+  if (filter === 'unassigned') {
+    return sourcingTaskId === null
+  }
+
+  return sourcingTaskId === filter
+}
+
 export function normalizeEvaluationStatusFilter(value: string): EvaluationStatusFilter {
   if (
     value === 'accepted' ||
@@ -98,6 +116,18 @@ export function normalizeEvaluationStatusFilter(value: string): EvaluationStatus
 
 export function normalizeEvaluationProviderFilter(value: string): EvaluationProviderFilter {
   if (value === 'local' || value === 'cloud' || value === 'none') {
+    return value
+  }
+
+  return 'all'
+}
+
+export function normalizeEvaluationTaskFilter(value: string, availableTaskIds: Set<string>): EvaluationTaskFilter {
+  if (value === 'unassigned') {
+    return value
+  }
+
+  if (availableTaskIds.has(value)) {
     return value
   }
 

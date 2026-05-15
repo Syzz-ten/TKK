@@ -24,6 +24,7 @@ export type SessionLoginState =
   | 'uncertain'
 export type SessionLoginStateDetail =
   | 'unknown'
+  | 'state_checking'
   | 'search_ready'
   | 'playback_ready'
   | 'attach_failed'
@@ -86,6 +87,22 @@ export interface SessionProfile {
   updatedAt: string
 }
 
+export interface AnalysisProfileSnapshot {
+  id: string
+  name: string
+  description: string
+  promptInstructions: string
+  jsonSchemaHint: string
+  acceptanceNotes: string
+  isDefault: boolean
+}
+
+export interface AnalysisProfile extends AnalysisProfileSnapshot {
+  hiddenInUi: boolean
+  createdAt: string
+  updatedAt: string
+}
+
 export interface TaskPreset {
   id: string
   name: string
@@ -97,6 +114,8 @@ export interface TaskPreset {
   aiProviderMode: AiProviderMode
   captureComments: boolean
   commentsLimit: number
+  analysisProfileId: string | null
+  analysisProfileName: string | null
   createdAt: string
   updatedAt: string
 }
@@ -117,6 +136,9 @@ export interface SourcingTask {
   presetId: string | null
   sessionProfileName: string | null
   presetName: string | null
+  analysisProfileId: string | null
+  analysisProfileName: string | null
+  analysisProfileSnapshotJson: string | null
   keywordText: string
   approvedCountTarget: number
   collectedCountLimit: number
@@ -144,6 +166,9 @@ export interface CrawlSession {
   presetId: string | null
   sessionProfileName: string | null
   presetName: string | null
+  analysisProfileId: string | null
+  analysisProfileName: string | null
+  analysisProfileSnapshotJson: string | null
   keywordText: string
   approvedCountTarget: number
   collectedCountLimit: number
@@ -272,6 +297,9 @@ export interface AiAnalysisRecord {
   providerMode: Exclude<AiProviderMode, 'off'>
   providerLabel: string | null
   analysisStatus: AiAnalysisStatus
+  analysisProfileId: string | null
+  analysisProfileName: string | null
+  analysisProfileSnapshotJson: string | null
   isRealPerson: boolean | null
   isRealisticStyle: boolean | null
   sceneSummary: string | null

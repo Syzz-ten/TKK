@@ -25,6 +25,11 @@ function buildSample(overrides: Partial<TikTokSessionStateSample>): TikTokSessio
     hasBlockingDialog: false,
     hasNextControl: false,
     videoReadyState: null,
+    videoPaused: null,
+    videoCurrentTime: null,
+    videoDuration: null,
+    videoNetworkState: null,
+    hasVisiblePlayButton: false,
     ...overrides,
   }
 }
@@ -91,6 +96,10 @@ it('marks a playback page as ready with playback detail', () => {
     hasVideoElement: true,
     hasNextControl: true,
     videoReadyState: 4,
+    videoPaused: false,
+    videoCurrentTime: 3,
+    videoDuration: 20,
+    videoNetworkState: 1,
   }))
 
   assert.equal(result.state, 'ready')
@@ -183,6 +192,10 @@ it('requires playback readiness, a stable video id, and buffered video before ad
         hasVideoElement: true,
         hasNextControl: true,
         videoReadyState: 4,
+        videoPaused: false,
+        videoCurrentTime: 3,
+        videoDuration: 20,
+        videoNetworkState: 1,
       }),
       platformVideoId: '1234567890',
     }),
@@ -198,6 +211,10 @@ it('requires playback readiness, a stable video id, and buffered video before ad
         hasVideoElement: true,
         hasNextControl: true,
         videoReadyState: 1,
+        videoPaused: false,
+        videoCurrentTime: 3,
+        videoDuration: 20,
+        videoNetworkState: 1,
       }),
       platformVideoId: '1234567890',
     }),
@@ -213,6 +230,10 @@ it('allows playback stability when a SPA playback page is interactive and the vi
     hasVideoElement: true,
     hasNextControl: true,
     videoReadyState: 4,
+    videoPaused: false,
+    videoCurrentTime: 3,
+    videoDuration: 20,
+    videoNetworkState: 1,
   })
   const inferred = inferTikTokSessionState(sample)
 
@@ -223,6 +244,61 @@ it('allows playback stability when a SPA playback page is interactive and the vi
       platformVideoId: '1234567890',
     }),
     { ready: true, reason: 'ready' },
+  )
+})
+
+it('marks a paused playback video as video_paused even when it is buffered', () => {
+  const sample = buildSample({
+    currentUrl: 'https://www.tiktok.com/@demo/video/1234567890',
+    readyState: 'complete',
+    hasPlaybackContainer: true,
+    hasVideoElement: true,
+    hasNextControl: true,
+    videoReadyState: 4,
+    videoPaused: true,
+    videoCurrentTime: 8,
+    videoDuration: 20,
+    videoNetworkState: 1,
+    hasVisiblePlayButton: true,
+  })
+  const inferred = inferTikTokSessionState(sample)
+
+  assert.deepEqual(
+    assessTikTokPlaybackStability({
+      inferredState: inferred,
+      sample,
+      platformVideoId: '1234567890',
+    }),
+    { ready: false, reason: 'video_paused' },
+  )
+})
+
+it('marks playback as video_time_stalled when the same video time is observed consecutively', () => {
+  const sample = buildSample({
+    currentUrl: 'https://www.tiktok.com/@demo/video/1234567890',
+    readyState: 'complete',
+    hasPlaybackContainer: true,
+    hasVideoElement: true,
+    hasNextControl: true,
+    videoReadyState: 4,
+    videoPaused: false,
+    videoCurrentTime: 8,
+    videoDuration: 20,
+    videoNetworkState: 1,
+  })
+  const inferred = inferTikTokSessionState(sample)
+
+  assert.deepEqual(
+    assessTikTokPlaybackStability({
+      inferredState: inferred,
+      sample,
+      platformVideoId: '1234567890',
+      previousPlaybackSample: {
+        platformVideoId: '1234567890',
+        videoCurrentTime: 8,
+      },
+    }),
+    { ready: false, reason: 'video_time_stalled' },
   )
 })
 

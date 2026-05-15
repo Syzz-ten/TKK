@@ -1,24 +1,30 @@
-import Image from 'next/image'
-
 import {
   continueSourcingTaskAction,
+  createAnalysisProfileAction,
   createTaskPresetAction,
+  hideAnalysisProfileAction,
   hideSourcingTaskAction,
   hideTaskPresetAction,
   launchSessionBrowserAction,
   refreshSessionLoginStateAction,
   startCrawlSessionAction,
+  updateAnalysisProfileAction,
   updateTaskPresetAction,
 } from '@/lib/actions'
 import { TasksAutoRefresh } from '@/app/tasks/auto-refresh'
+import { QuickAnalysisProfileHint } from '@/app/tasks/quick-analysis-profile-hint'
 import { TasksWorkbenchShell } from '@/app/tasks/workbench-shell'
+import { FrameLightboxGallery } from '@/components/frame-lightbox-gallery'
+import { PendingSubmitButton } from '@/components/pending-submit-button'
 import { StatusPill } from '@/components/status-pill'
 import { buildFrameCaptureImageUrl } from '@/lib/frame-capture-url'
 import { getDictionary, getStatusLabel } from '@/lib/i18n'
 import { getCurrentLocale } from '@/lib/i18n.server'
+import Link from 'next/link'
 import {
   getActiveSessionProfile,
   getFocusedRunEvidenceSelection,
+  listAnalysisProfiles,
   listCrawlSessionEventCounts,
   listCrawlSessionRecentEventsChronological,
   listCrawlSessions,
@@ -32,10 +38,22 @@ import {
   resolveTasksWorkbenchFocus,
   type WorkbenchRunSignals,
 } from '@/lib/runtime/tasks-workbench'
+import { TaskRunControlHelp } from '@/app/tasks/run-control-help'
 import type { AiAnalysisRecord, CrawlSessionEvent, ReviewFrameCapture } from '@/lib/types'
 import { localizeSessionName } from '@/lib/ui-labels'
 
 export const dynamic = 'force-dynamic'
+
+const ANALYSIS_PROFILE_MANAGER_LABELS = {
+  'zh-CN': '管理判断依据',
+  en: 'Manage analysis profiles',
+} as const
+
+const ANALYSIS_PROFILE_FIELD_NAMES = {
+  promptInstructions: 'promptInstructions',
+  jsonSchemaHint: 'jsonSchemaHint',
+  acceptanceNotes: 'acceptanceNotes',
+} as const
 
 function normalizeQueryValue(value: string | string[] | undefined) {
   if (Array.isArray(value)) {
@@ -109,6 +127,137 @@ function getSessionStateHint(locale: 'zh-CN' | 'en', state: string) {
     return 'The active session is open, but its TikTok state is still uncertain.'
   }
   return 'The active session does not have a confirmed login-validity record yet.'
+}
+
+function getTasksActionErrorNotice(code: string, locale: 'zh-CN' | 'en') {
+  const notices: Record<string, { title: string; message: string }> =
+    locale === 'zh-CN'
+      ? {
+          missing_session_id: {
+            title: '没有选择会话档案。',
+            message: '请选择一个会话档案，再重新执行打开、刷新或启动操作。',
+          },
+          session_not_found: {
+            title: '找不到这个会话档案。',
+            message: '页面上的会话信息可能已经过期。请刷新页面后重新选择会话。',
+          },
+          missing_preset_name: {
+            title: '预设名称不能为空。',
+            message: '请输入预设名称后再保存。',
+          },
+          missing_preset_id: {
+            title: '没有找到要操作的预设。',
+            message: '请刷新页面后重新选择预设。',
+          },
+          preset_not_found: {
+            title: '预设不存在或已不可用。',
+            message: '请刷新页面后重新选择一个现有预设。',
+          },
+          missing_task_id: {
+            title: '没有找到要操作的任务。',
+            message: '请刷新任务页后重新选择任务。',
+          },
+          task_not_found: {
+            title: '任务不存在或已隐藏。',
+            message: '请返回任务列表，选择仍然可见的任务再操作。',
+          },
+          task_missing_session: {
+            title: '这个任务没有绑定可用会话。',
+            message: '请新建或选择一个有会话档案的任务后再继续。',
+          },
+          task_already_complete: {
+            title: '这个任务已经完成。',
+            message: '无需继续启动新的 continuation run。请在视频或评估页查看结果。',
+          },
+          continue_failed: {
+            title: '继续任务失败。',
+            message: '任务状态没有成功更新。请刷新任务页后重试。',
+          },
+          start_missing_session: {
+            title: '没有选择启动会话。',
+            message: '请选择一个可用会话档案，然后重新点击启动采集任务。',
+          },
+          start_missing_keyword: {
+            title: '缺少采集关键词。',
+            message: '请输入关键词，或选择一个带默认关键词的预设。',
+          },
+          missing_analysis_profile_name: {
+            title: '判断依据名称不能为空。',
+            message: '请输入判断依据名称后再保存。',
+          },
+          missing_analysis_profile_id: {
+            title: '没有找到要操作的判断依据。',
+            message: '请刷新页面后重新选择一个现有判断依据。',
+          },
+          analysis_profile_not_found: {
+            title: '判断依据不存在或已不可用。',
+            message: '请刷新页面后重新选择一个现有判断依据。',
+          },
+        }
+      : {
+          missing_session_id: {
+            title: 'No session profile was selected.',
+            message: 'Choose a session profile before opening, refreshing, or starting a run.',
+          },
+          session_not_found: {
+            title: 'This session profile could not be found.',
+            message: 'The page may be stale. Refresh and choose an existing session profile.',
+          },
+          missing_preset_name: {
+            title: 'Preset name is required.',
+            message: 'Enter a preset name before saving.',
+          },
+          missing_preset_id: {
+            title: 'No preset was selected.',
+            message: 'Refresh the page and choose an existing preset.',
+          },
+          preset_not_found: {
+            title: 'The preset no longer exists.',
+            message: 'Refresh the page and choose an existing preset.',
+          },
+          missing_task_id: {
+            title: 'No task was selected.',
+            message: 'Refresh the tasks page and choose a task again.',
+          },
+          task_not_found: {
+            title: 'The task no longer exists or is hidden.',
+            message: 'Return to the task list and choose a visible task.',
+          },
+          task_missing_session: {
+            title: 'This task has no usable session.',
+            message: 'Create or select a task that is bound to a session profile.',
+          },
+          task_already_complete: {
+            title: 'This task is already complete.',
+            message: 'No continuation run was started. Review the results on the videos or evaluations page.',
+          },
+          continue_failed: {
+            title: 'The task could not be continued.',
+            message: 'The task status was not updated. Refresh the tasks page and try again.',
+          },
+          start_missing_session: {
+            title: 'No launch session was selected.',
+            message: 'Choose a usable session profile, then start the crawl again.',
+          },
+          start_missing_keyword: {
+            title: 'A crawl keyword is required.',
+            message: 'Enter a keyword, or choose a preset with a default keyword.',
+          },
+          missing_analysis_profile_name: {
+            title: 'Analysis profile name is required.',
+            message: 'Enter an analysis profile name before saving.',
+          },
+          missing_analysis_profile_id: {
+            title: 'No analysis profile was selected.',
+            message: 'Refresh the page and choose an existing analysis profile.',
+          },
+          analysis_profile_not_found: {
+            title: 'The analysis profile no longer exists.',
+            message: 'Refresh the page and choose an existing analysis profile.',
+          },
+        }
+
+  return notices[code] ?? null
 }
 
 function getHealthLabel(healthLevel: 'ok' | 'info' | 'warning' | 'danger', locale: 'zh-CN' | 'en') {
@@ -321,6 +470,147 @@ function summarizeEvidenceText(frameCaptures: ReviewFrameCapture[], pageContextC
   return [...frameText, ...pageText]
 }
 
+function getProgressValue(current: number | null | undefined, total: number | null | undefined) {
+  if (
+    typeof current !== 'number' ||
+    typeof total !== 'number' ||
+    !Number.isFinite(current) ||
+    !Number.isFinite(total) ||
+    total <= 0
+  ) {
+    return 0
+  }
+
+  return Math.min(100, Math.max(0, Math.round((current / total) * 100)))
+}
+
+function summarizeLongText(value: string | null | undefined, maxLength = 160) {
+  if (!value) {
+    return null
+  }
+
+  const normalized = value.replace(/\s+/g, ' ').trim()
+  if (normalized.length <= maxLength) {
+    return normalized
+  }
+
+  return `${normalized.slice(0, maxLength - 1)}…`
+}
+
+function containsAiInvalidJsonSignal(values: Array<string | null | undefined>) {
+  const text = values.filter(Boolean).join(' ')
+  if (!text) {
+    return false
+  }
+
+  return /(?:invalid|non[-\s]?json|parsable|parse|parsed|格式不合格).*json|json.*(?:invalid|non[-\s]?json|parsable|parse|parsed|格式不合格)/i.test(text)
+}
+
+type AiRecoveryReasonBucket = 'invalid_json' | 'provider_unavailable' | 'timeout' | 'analysis_failed'
+
+function getAiRecoveryReasonBucket(input: {
+  hasAiInvalidJsonPause: boolean
+  issueCodes: string[]
+  retryDiagnosticSourceValues: Array<string | null | undefined>
+}): AiRecoveryReasonBucket {
+  if (input.hasAiInvalidJsonPause || input.issueCodes.includes('ai_response_invalid')) {
+    return 'invalid_json'
+  }
+  if (
+    input.issueCodes.includes('ai_provider_unavailable') ||
+    input.issueCodes.includes('analysis_failed_fetch_failed')
+  ) {
+    return 'provider_unavailable'
+  }
+  if (input.issueCodes.includes('ai_analysis_timeout')) {
+    return 'timeout'
+  }
+  if (containsAiInvalidJsonSignal(input.retryDiagnosticSourceValues)) {
+    return 'invalid_json'
+  }
+  return 'analysis_failed'
+}
+
+function getAiRecoveryCopy(bucket: AiRecoveryReasonBucket, locale: 'zh-CN' | 'en') {
+  if (locale === 'zh-CN') {
+    return {
+      title: '当前任务已暂停',
+      reason:
+        bucket === 'invalid_json'
+          ? 'AI 返回内容不是有效 JSON'
+          : bucket === 'provider_unavailable'
+            ? 'AI 服务不可用'
+            : bucket === 'timeout'
+              ? 'AI 分析超时'
+              : 'AI 分析失败',
+      explanation:
+        '这不是视频播放卡住，也不是截图/OCR 卡住。当前 AI 服务没有返回系统可解析的结果，所以这条视频不能进入待复核。',
+      nextSteps: [
+        '回首页测试对应 AI 服务',
+        '检查当前判断依据是否要求模型返回合法 JSON',
+        '修复后点击继续/重试此任务',
+      ],
+      detailsLabel: '展开 raw error / 详细错误',
+      probeLabel: '测试 AI 服务',
+      retryLabel: '继续/重试此任务',
+    }
+  }
+
+  return {
+    title: 'This task is paused',
+    reason:
+      bucket === 'invalid_json'
+        ? 'AI response is not valid JSON'
+        : bucket === 'provider_unavailable'
+          ? 'AI service unavailable'
+          : bucket === 'timeout'
+            ? 'AI analysis timed out'
+            : 'AI analysis failed',
+    explanation:
+      'This is not a stuck video or blocked screenshot/OCR step. The AI service did not return a system-parseable result, so this video cannot move into review.',
+    nextSteps: [
+      'Test the matching AI service on the home page',
+      'Check whether the current analysis profile still asks for valid JSON',
+      'Retry this task after the issue is fixed',
+    ],
+    detailsLabel: 'Open raw error',
+    probeLabel: 'Test AI service',
+    retryLabel: 'Continue/retry this task',
+  }
+}
+
+function getVideoPlaybackRecoveryCopy(locale: 'zh-CN' | 'en') {
+  if (locale === 'zh-CN') {
+    return {
+      title: '视频播放未恢复',
+      reason: '视频暂停或播放时间没有继续前进',
+      explanation:
+        '这不是 AI 返回 JSON 失败，也不是截图/OCR 卡住。系统已经先等待复采样，再尝试点击明确播放按钮和视频中心，但视频仍未恢复播放。',
+      nextSteps: [
+        '在采集浏览器里确认当前 TikTok 视频可以正常播放',
+        '如果你已手动点播并看到视频继续播放，再点击继续此任务',
+        '如果页面已经失效，再打开浏览器档案确认当前视频页',
+      ],
+      retryLabel: '我已恢复播放，继续此任务',
+      detailsLabel: '展开视频播放恢复详情',
+    }
+  }
+
+  return {
+    title: 'Video playback was not recovered',
+    reason: 'The video stayed paused or its playback time did not advance',
+    explanation:
+      'This is not an AI JSON failure and not an OCR/screenshot stall. The system waited, resampled, and tried the explicit play button plus video-center clicks, but playback still did not recover.',
+    nextSteps: [
+      'Confirm the current TikTok video can play in the collection browser',
+      'If you manually restored playback, continue this task',
+      'If the page is stale, reopen the browser profile and confirm the video page',
+    ],
+    retryLabel: 'I restored playback, continue this task',
+    detailsLabel: 'Show video playback recovery details',
+  }
+}
+
 export default async function TasksPage({
   searchParams,
 }: {
@@ -330,17 +620,30 @@ export default async function TasksPage({
   const copy = getDictionary(locale)
   const common = copy.common
   const taskCopy = copy.tasks
+  const actionPendingLabel = locale === 'zh-CN' ? '处理中...' : 'Working...'
   const resolvedSearchParams = (await searchParams) ?? {}
   const presetSaved = normalizeQueryValue(resolvedSearchParams.presetSaved) === '1'
   const presetUpdated = normalizeQueryValue(resolvedSearchParams.presetUpdated) === '1'
   const presetName = normalizeQueryValue(resolvedSearchParams.presetName)
+  const analysisProfileSaved = normalizeQueryValue(resolvedSearchParams.analysisProfileSaved) === '1'
+  const analysisProfileUpdated = normalizeQueryValue(resolvedSearchParams.analysisProfileUpdated) === '1'
+  const analysisProfileName = normalizeQueryValue(resolvedSearchParams.analysisProfileName)
   const taskHidden = normalizeQueryValue(resolvedSearchParams.taskHidden) === '1'
   const taskName = normalizeQueryValue(resolvedSearchParams.taskName)
   const runBlocked = normalizeQueryValue(resolvedSearchParams.runBlocked) === '1'
   const runStarted = normalizeQueryValue(resolvedSearchParams.runStarted) === '1'
+  const actionError = normalizeQueryValue(resolvedSearchParams.actionError)
+  const actionErrorNotice = getTasksActionErrorNotice(actionError, locale)
   const blockedSessionState = normalizeQueryValue(resolvedSearchParams.sessionState)
   const crawlSessionId = normalizeQueryValue(resolvedSearchParams.crawlSessionId)
   const presets = listTaskPresets()
+  const analysisProfiles = listAnalysisProfiles()
+  const defaultAnalysisProfileName =
+    analysisProfiles.find((profile) => profile.isDefault)?.name ?? '默认真人素材判断 / Default Real-Footage Review'
+  const quickPresetAnalysisProfiles = presets.map((preset) => ({
+    presetId: preset.id,
+    profileName: preset.analysisProfileName ?? defaultAnalysisProfileName,
+  }))
   const sessions = listSessionProfiles()
   const activeSession = getActiveSessionProfile()
   const crawlSessions = listCrawlSessions(16)
@@ -406,10 +709,81 @@ export default async function TasksPage({
     ? summarizeEvidenceText(evidenceSelection.frameCaptures, evidenceSelection.pageContextCapture)
     : []
   const aiSummary = summarizeAiDecision(evidenceSelection?.aiAnalysis ?? null)
-  const continueTask = focusedSourcingTask?.status === 'collected_limit_reached' &&
+  const canContinueFocusedLimitTask = focusedSourcingTask?.status === 'collected_limit_reached' &&
     focusedSourcingTask.approvedCount < focusedSourcingTask.approvedCountTarget
+  const canRetryFocusedTask = focusedSourcingTask?.status === 'active' &&
+    focusedSourcingTask.retryNeededCount > 0
+  const continueTask = (canContinueFocusedLimitTask || canRetryFocusedTask) && focusedSourcingTask
     ? focusedSourcingTask
     : null
+  const continueTaskLabel = canRetryFocusedTask
+    ? locale === 'zh-CN'
+      ? '继续/重试此任务'
+      : 'Continue/retry this task'
+    : taskCopy.continueTask
+  const activeTaskProgress = focusedSourcingTask
+    ? {
+        approvedPercent: getProgressValue(focusedSourcingTask.approvedCount, focusedSourcingTask.approvedCountTarget),
+        collectedPercent: getProgressValue(focusedSourcingTask.collectedCount, focusedSourcingTask.collectedCountLimit),
+      }
+    : null
+  const activeRunProgress = focusedCrawlSession
+    ? {
+        collectedPercent: getProgressValue(focusedCrawlSession.collectedCount, focusedCrawlSession.collectedCountLimit),
+      }
+    : null
+  const summarizedCurrentAction = summarizeLongText(focusedSummary?.currentAction, 96)
+  const summarizedBlockingReason = summarizeLongText(focusedSummary?.blockingReason, 110)
+  const summarizedWaitingReason = summarizeLongText(focusedSummary?.waitingReason, 110)
+  const summarizedProgressNote = summarizeLongText(focusedCrawlSession?.progressNote, 120)
+  const summarizedLastError = summarizeLongText(focusedCrawlSession?.lastErrorText, 120)
+  const summarizedCandidateStateReason = summarizeLongText(evidenceSelection?.candidate?.stateReason, 110)
+  const summarizedAiFailureReason = summarizeLongText(evidenceSelection?.aiAnalysis?.failureReason, 110)
+  const summarizedAiReason = summarizeLongText(
+    aiSummary.reason ?? evidenceSelection?.aiAnalysis?.failureReason,
+    160,
+  )
+  const retryDiagnosticSourceValues = [
+    focusedSummary?.blockingReason,
+    focusedSummary?.waitingReason,
+    focusedSummary?.currentAction,
+    focusedCrawlSession?.progressNote,
+    focusedCrawlSession?.lastErrorText,
+    evidenceSelection?.candidate?.stateReason,
+    evidenceSelection?.aiAnalysis?.failureReason,
+    ...focusedRecentEvents.slice(-6).map((event) => event.message),
+  ]
+  const hasRetryEvidenceGateBlock =
+    focusedCrawlSession?.status === 'paused' &&
+    canRetryFocusedTask &&
+    focusedMilestones.candidateRetryNeeded > 0 &&
+    focusedMilestones.evidenceGateBlocked > 0
+  const hasAiInvalidJsonPause = hasRetryEvidenceGateBlock && containsAiInvalidJsonSignal(retryDiagnosticSourceValues)
+  const retryIssueCodes = focusedSummary?.issueFlags.map((issue) => issue.code) ?? []
+  const hasVideoPlaybackRecoveryBlock =
+    focusedCrawlSession?.status === 'paused' &&
+    canRetryFocusedTask &&
+    retryIssueCodes.includes('video_playback_unrecovered')
+  const latestVideoPlaybackUnrecoveredEvent =
+    focusedRecentEvents.find((event) => event.eventType === 'video_playback_unrecovered') ?? null
+  const videoPlaybackRecoveryTarget =
+    evidenceSelection?.anchor?.platformVideoId ??
+    (typeof latestVideoPlaybackUnrecoveredEvent?.eventData?.platformVideoId === 'string'
+      ? latestVideoPlaybackUnrecoveredEvent.eventData.platformVideoId
+      : null) ??
+    common.none
+  const aiRecoveryBucket = getAiRecoveryReasonBucket({
+    hasAiInvalidJsonPause,
+    issueCodes: retryIssueCodes,
+    retryDiagnosticSourceValues,
+  })
+  const aiRecoveryCopy = getAiRecoveryCopy(aiRecoveryBucket, locale)
+  const videoPlaybackRecoveryCopy = getVideoPlaybackRecoveryCopy(locale)
+  const currentAnalysisProfileName =
+    focusedCrawlSession?.analysisProfileName ??
+    focusedSourcingTask?.analysisProfileName ??
+    evidenceSelection?.aiAnalysis?.analysisProfileName ??
+    common.none
 
   return (
     <div className="page-stack">
@@ -426,6 +800,15 @@ export default async function TasksPage({
         </div>
       </section>
 
+      {actionErrorNotice ? (
+        <section className="surface-card section-card" style={{ padding: '18px 24px' }}>
+          <strong>{actionErrorNotice.title}</strong>
+          <p className="subtle-copy" style={{ marginTop: 8 }}>
+            {actionErrorNotice.message}
+          </p>
+        </section>
+      ) : null}
+
       {presetSaved || presetUpdated ? (
         <section className="surface-card section-card" style={{ padding: '18px 24px' }}>
           <strong>
@@ -441,6 +824,25 @@ export default async function TasksPage({
             {locale === 'zh-CN'
               ? `${presetName || '这个预设'} 已经写入数据库，并会立即出现在配置区的预设列表里。`
               : `${presetName || 'This preset'} has been saved and is available in the controls panel immediately.`}
+          </p>
+        </section>
+      ) : null}
+
+      {analysisProfileSaved || analysisProfileUpdated ? (
+        <section className="surface-card section-card" style={{ padding: '18px 24px' }}>
+          <strong>
+            {analysisProfileSaved
+              ? locale === 'zh-CN'
+                ? '判断依据已保存。'
+                : 'Analysis profile saved.'
+              : locale === 'zh-CN'
+                ? '判断依据修改已保存。'
+                : 'Analysis profile changes saved.'}
+          </strong>
+          <p className="subtle-copy" style={{ marginTop: 8 }}>
+            {locale === 'zh-CN'
+              ? `${analysisProfileName || '这个判断依据'} 已经写入数据库，并可在详细设置区选择。`
+              : `${analysisProfileName || 'This analysis profile'} has been saved and is now selectable in detailed settings.`}
           </p>
         </section>
       ) : null}
@@ -513,13 +915,14 @@ export default async function TasksPage({
                   {getHealthLabel(focusedSummary.healthLevel, locale)}
                 </span>
                 <span className="tag">{locale === 'zh-CN' ? '阶段' : 'Stage'}: {getStageLabel(focusedSummary.currentStage, locale)}</span>
-                <span className="tag">{locale === 'zh-CN' ? '当前动作' : 'Action'}: {focusedSummary.currentAction}</span>
+                <span className="tag">{locale === 'zh-CN' ? '当前动作' : 'Action'}: {summarizedCurrentAction ?? common.none}</span>
                 {focusedSummary.waitingReason ? (
-                  <span className="tag">{locale === 'zh-CN' ? '等待原因' : 'Waiting'}: {focusedSummary.waitingReason}</span>
+                  <span className="tag">{locale === 'zh-CN' ? '等待原因' : 'Waiting'}: {summarizedWaitingReason}</span>
                 ) : null}
                 {focusedSummary.blockingReason ? (
-                  <span className="tag status-danger">{locale === 'zh-CN' ? '阻塞原因' : 'Blocking'}: {focusedSummary.blockingReason}</span>
+                  <span className="tag status-danger">{locale === 'zh-CN' ? '阻塞原因' : 'Blocking'}: {summarizedBlockingReason}</span>
                 ) : null}
+                <span className="tag">{locale === 'zh-CN' ? '判断依据' : 'Analysis profile'}: {currentAnalysisProfileName}</span>
                 <span className="tag">{taskCopy.collectedCountLabel}: {focusedCrawlSession.collectedCount}/{focusedCrawlSession.collectedCountLimit}</span>
                 <span className="tag">{locale === 'zh-CN' ? '待复核' : 'Ready'}: {focusedSourcingTask?.readyForReviewCount ?? 0}</span>
                 <span className="tag">{locale === 'zh-CN' ? '轻规则淘汰' : 'Triaged'}: {focusedSourcingTask?.triagedOutCount ?? 0}</span>
@@ -551,14 +954,196 @@ export default async function TasksPage({
             </div>
           ) : focusedCrawlSession && focusedSummary ? (
             <div className="tasks-workbench-main-stack">
+              <section className="tasks-workbench-quickgrid">
+                <article className="tasks-workbench-quickstart-card">
+                  <div className="section-header">
+                    <div>
+                      <h2>{locale === 'zh-CN' ? '快速开始任务' : 'Quick start task'}</h2>
+                      <p className="subtle-copy">
+                        {locale === 'zh-CN'
+                          ? '选择会话、预设和关键词后直接启动；复杂设置在下方详细区。'
+                          : 'Pick session, preset, and keyword here. Detailed settings stay below.'}
+                      </p>
+                    </div>
+                  </div>
+                  {activeSession ? (
+                    <div className="compact-empty-state">
+                      <div className="inline-meta">
+                        <span className="tag tag-evidence">
+                          {common.session}: {localizeSessionName(activeSession.name, locale)}
+                        </span>
+                        <StatusPill value={activeSession.loginState} locale={locale} />
+                      </div>
+                      <p className="subtle-copy">{getSessionStateHint(locale, activeSession.loginState)}</p>
+                    </div>
+                  ) : null}
+                  <TaskRunControlHelp locale={locale} />
+                  <form action={startCrawlSessionAction} className="form-grid">
+                    <input type="hidden" name="returnTo" value="/tasks" />
+                    <div className="form-grid compact-two">
+                      <div className="field">
+                        <label htmlFor="quickSessionId">{taskCopy.fields.sessionId}</label>
+                        <select id="quickSessionId" name="sessionId" defaultValue={activeSession?.id ?? ''}>
+                          <option value="">{taskCopy.options.selectSession}</option>
+                          {sessions.map((session) => (
+                            <option key={session.id} value={session.id}>
+                              {localizeSessionName(session.name, locale)} · {getStatusLabel(session.loginState, locale)}
+                              {session.isActive ? ` (${taskCopy.options.active})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label htmlFor="quickPresetId">{taskCopy.fields.presetId}</label>
+                        <select id="quickPresetId" name="presetId" defaultValue="">
+                          <option value="">{taskCopy.options.noPreset}</option>
+                          {presets.map((preset) => (
+                            <option key={preset.id} value={preset.id}>
+                              {preset.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <QuickAnalysisProfileHint
+                      locale={locale}
+                      defaultProfileName={defaultAnalysisProfileName}
+                      presetProfiles={quickPresetAnalysisProfiles}
+                    />
+                    <div className="field">
+                      <label htmlFor="quickKeywordText">{taskCopy.fields.keywordText}</label>
+                      <input id="quickKeywordText" name="keywordText" placeholder={taskCopy.placeholders.keyword} />
+                    </div>
+                    <div className="action-row">
+                      <PendingSubmitButton className="primary-button" pendingLabel={actionPendingLabel}>
+                        {taskCopy.buttons.start}
+                      </PendingSubmitButton>
+                    </div>
+                  </form>
+                  <form action={launchSessionBrowserAction} className="action-row">
+                    <input type="hidden" name="returnTo" value="/tasks" />
+                    <input type="hidden" name="sessionId" value={activeSession?.id ?? ''} />
+                    <input type="hidden" name="keywordText" value="" />
+                    <PendingSubmitButton
+                      className="secondary-button"
+                      disabled={!activeSession}
+                      pendingLabel={actionPendingLabel}
+                    >
+                      {taskCopy.buttons.open}
+                    </PendingSubmitButton>
+                  </form>
+                </article>
+
+                <article className="tasks-workbench-progress-card">
+                  <div className="section-header">
+                    <div>
+                      <h2>{locale === 'zh-CN' ? '当前监控摘要' : 'Current monitoring summary'}</h2>
+                      <p className="subtle-copy">
+                        {locale === 'zh-CN'
+                          ? '通过目标、采集进度、阶段和阻塞集中在这里。'
+                          : 'Approval target, collection progress, stage, and blockers stay together here.'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="tasks-progress-group">
+                    <div className="tasks-progress-row">
+                      <div className="tasks-progress-copy">
+                        <strong>{locale === 'zh-CN' ? '通过目标' : 'Approval target'}</strong>
+                        <span>
+                          {focusedSourcingTask
+                            ? `${focusedSourcingTask.approvedCount}/${focusedSourcingTask.approvedCountTarget}`
+                            : common.none}
+                        </span>
+                      </div>
+                      <div className="progress-rail">
+                        <div
+                          className="progress-fill progress-fill-success"
+                          style={{ width: `${activeTaskProgress?.approvedPercent ?? 0}%` }}
+                        />
+                      </div>
+                    </div>
+                    <div className="tasks-progress-row">
+                      <div className="tasks-progress-copy">
+                        <strong>{locale === 'zh-CN' ? '采集进度' : 'Collection progress'}</strong>
+                        <span>{focusedCrawlSession.collectedCount}/{focusedCrawlSession.collectedCountLimit}</span>
+                      </div>
+                      <div className="progress-rail">
+                        <div
+                          className="progress-fill"
+                          style={{ width: `${activeRunProgress?.collectedPercent ?? 0}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="tasks-segment-grid">
+                    <div className="tasks-segment-card">
+                      <span className="eyebrow">{locale === 'zh-CN' ? '判断依据' : 'Analysis profile'}</span>
+                      <strong>{currentAnalysisProfileName}</strong>
+                    </div>
+                    <div className="tasks-segment-card">
+                      <span className="eyebrow">{locale === 'zh-CN' ? '已采集' : 'Collected'}</span>
+                      <strong>{focusedCrawlSession.collectedCount}</strong>
+                    </div>
+                    <div className="tasks-segment-card">
+                      <span className="eyebrow">{locale === 'zh-CN' ? '待复核' : 'Ready for review'}</span>
+                      <strong>{focusedSourcingTask?.readyForReviewCount ?? 0}</strong>
+                    </div>
+                    <div className="tasks-segment-card">
+                      <span className="eyebrow">{locale === 'zh-CN' ? '已通过' : 'Approved'}</span>
+                      <strong>{focusedSourcingTask?.approvedCount ?? focusedCrawlSession.approvedCount}</strong>
+                    </div>
+                    <div className="tasks-segment-card">
+                      <span className="eyebrow">{locale === 'zh-CN' ? '需重试' : 'Retry'}</span>
+                      <strong>{focusedSourcingTask?.retryNeededCount ?? 0}</strong>
+                    </div>
+                  </div>
+                  <div className="tasks-stage-rail">
+                    <div className="tasks-stage-node">
+                      <span className={`tasks-stage-dot ${focusedMilestones.capturedFrames > 0 ? 'tasks-stage-dot-active' : ''}`} />
+                      <div>
+                        <strong>{locale === 'zh-CN' ? '截图' : 'Frames'}</strong>
+                        <p className="subtle-copy">{focusedMilestones.capturedFrames}</p>
+                      </div>
+                    </div>
+                    <div className="tasks-stage-node">
+                      <span className={`tasks-stage-dot ${focusedMilestones.ocrCompleted + focusedMilestones.ocrFailed + focusedMilestones.ocrSkipped > 0 ? 'tasks-stage-dot-active' : ''}`} />
+                      <div>
+                        <strong>OCR</strong>
+                        <p className="subtle-copy">
+                          {focusedMilestones.ocrCompleted + focusedMilestones.ocrFailed + focusedMilestones.ocrSkipped}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="tasks-stage-node">
+                      <span className={`tasks-stage-dot ${focusedMilestones.analysisCompleted + focusedMilestones.analysisFailed > 0 ? 'tasks-stage-dot-active' : ''}`} />
+                      <div>
+                        <strong>AI</strong>
+                        <p className="subtle-copy">{focusedMilestones.analysisCompleted + focusedMilestones.analysisFailed}</p>
+                      </div>
+                    </div>
+                    <div className="tasks-stage-node">
+                      <span className={`tasks-stage-dot ${focusedMilestones.candidateReadyForReview + focusedMilestones.candidateTriagedOut + focusedMilestones.candidateRetryNeeded > 0 ? 'tasks-stage-dot-active' : ''}`} />
+                      <div>
+                        <strong>{locale === 'zh-CN' ? '复核' : 'Review'}</strong>
+                        <p className="subtle-copy">
+                          {focusedMilestones.candidateReadyForReview +
+                            focusedMilestones.candidateTriagedOut +
+                            focusedMilestones.candidateRetryNeeded}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </article>
+              </section>
+
               <section className="tasks-workbench-status-card">
                 <div className="section-header">
                   <div>
                     <h2>{locale === 'zh-CN' ? '当前运行状态' : 'Current run state'}</h2>
                     <p className="subtle-copy">
                       {locale === 'zh-CN'
-                        ? '这里专门回答“现在正在发生什么”。'
-                        : 'This panel is for what is happening right now.'}
+                        ? '摘要优先；完整错误和 progressNote 收进下方。'
+                        : 'Summary first; full errors and progressNote are tucked below.'}
                     </p>
                   </div>
                 </div>
@@ -568,35 +1153,137 @@ export default async function TasksPage({
                   <span className={`status-pill status-${focusedSummary.healthLevel === 'ok' ? 'success' : focusedSummary.healthLevel}`}>
                     {getHealthLabel(focusedSummary.healthLevel, locale)}
                   </span>
+                  <span className="tag">{locale === 'zh-CN' ? '阶段' : 'Stage'}: {getStageLabel(focusedSummary.currentStage, locale)}</span>
+                  <span className="tag">{locale === 'zh-CN' ? '当前动作' : 'Action'}: {summarizedCurrentAction ?? common.none}</span>
                   {focusResolution.pausedDisposition ? (
                     <span className="tag">
                       {focusResolution.pausedDisposition.effectivePausedState}
                     </span>
                   ) : null}
                 </div>
-                <div className="metric-grid" style={{ marginTop: 16 }}>
-                  <div className="metric-card tasks-workbench-stage-hero">
-                    <p className="eyebrow">{locale === 'zh-CN' ? '当前阶段' : 'Current stage'}</p>
-                    <strong className="tasks-workbench-stage-value">{getStageLabel(focusedSummary.currentStage, locale)}</strong>
-                    <p className="tasks-workbench-stage-action">{focusedSummary.currentAction}</p>
+                {hasVideoPlaybackRecoveryBlock ? (
+                  <div className="notice-card compact-notice-card" data-testid="tasks-video-playback-recovery">
+                    <strong>{videoPlaybackRecoveryCopy.title}</strong>
+                    <p className="subtle-copy">{videoPlaybackRecoveryCopy.reason}</p>
+                    <p className="subtle-copy">{videoPlaybackRecoveryCopy.explanation}</p>
+                    <div className="tasks-workbench-info-grid">
+                      <div className="tasks-workbench-info-card">
+                        <span className="eyebrow">{locale === 'zh-CN' ? '恢复对象' : 'Recovery target'}</span>
+                        <strong>{videoPlaybackRecoveryTarget}</strong>
+                      </div>
+                      <div className="tasks-workbench-info-card">
+                        <span className="eyebrow">{locale === 'zh-CN' ? '失败摘要' : 'Failure summary'}</span>
+                        <strong>{summarizedBlockingReason ?? summarizedLastError ?? summarizedProgressNote ?? common.none}</strong>
+                      </div>
+                    </div>
+                    <div className="compact-empty-state">
+                      <p>{locale === 'zh-CN' ? '下一步' : 'Next steps'}</p>
+                      {videoPlaybackRecoveryCopy.nextSteps.map((step) => (
+                        <p key={step} className="subtle-copy">{step}</p>
+                      ))}
+                    </div>
+                    <div className="action-row">
+                      <form action={continueSourcingTaskAction} className="action-row">
+                        <input type="hidden" name="sourcingTaskId" value={focusedSourcingTask?.id ?? ''} />
+                        <PendingSubmitButton className="primary-button" pendingLabel={actionPendingLabel}>
+                          {videoPlaybackRecoveryCopy.retryLabel}
+                        </PendingSubmitButton>
+                      </form>
+                    </div>
+                    {(focusedCrawlSession.lastErrorText || focusedCrawlSession.progressNote) ? (
+                      <details className="tasks-workbench-details">
+                        <summary>{videoPlaybackRecoveryCopy.detailsLabel}</summary>
+                        {focusedCrawlSession.progressNote ? (
+                          <p className="subtle-copy">{focusedCrawlSession.progressNote}</p>
+                        ) : null}
+                        {focusedCrawlSession.lastErrorText ? (
+                          <p className="subtle-copy">{focusedCrawlSession.lastErrorText}</p>
+                        ) : null}
+                      </details>
+                    ) : null}
                   </div>
-                  <div className="metric-card tasks-workbench-stage-hero">
-                    <p className="eyebrow">{locale === 'zh-CN' ? '等待 / 阻塞' : 'Wait / block'}</p>
-                    <strong className="tasks-workbench-stage-secondary">
-                      {focusedSummary.waitingReason ?? focusedSummary.blockingReason ?? common.none}
-                    </strong>
-                    <p className="subtle-copy">{focusResolution.focusReason}</p>
+                ) : null}
+                {hasRetryEvidenceGateBlock && !hasVideoPlaybackRecoveryBlock ? (
+                  <div className="notice-card compact-notice-card" data-testid="tasks-retry-diagnostic">
+                    <strong>{aiRecoveryCopy.title}</strong>
+                    <p className="subtle-copy">{aiRecoveryCopy.reason}</p>
+                    <p className="subtle-copy">{aiRecoveryCopy.explanation}</p>
+                    <div className="tasks-workbench-info-grid">
+                      <div className="tasks-workbench-info-card">
+                        <span className="eyebrow">{locale === 'zh-CN' ? '当前 AI provider' : 'Current AI provider'}</span>
+                        <strong>{evidenceSelection?.aiAnalysis?.providerLabel ?? evidenceSelection?.aiAnalysis?.providerMode ?? common.none}</strong>
+                      </div>
+                      <div className="tasks-workbench-info-card">
+                        <span className="eyebrow">{locale === 'zh-CN' ? '当前判断依据' : 'Current analysis profile'}</span>
+                        <strong>{currentAnalysisProfileName}</strong>
+                      </div>
+                      <div className="tasks-workbench-info-card">
+                        <span className="eyebrow">{locale === 'zh-CN' ? '失败摘要' : 'Failure summary'}</span>
+                        <strong>{summarizedBlockingReason ?? summarizedLastError ?? summarizedAiFailureReason ?? common.none}</strong>
+                      </div>
+                      <div className="tasks-workbench-info-card">
+                        <span className="eyebrow">{locale === 'zh-CN' ? '最近失败对象' : 'Latest failed target'}</span>
+                        <strong>
+                          {evidenceSelection?.anchor
+                            ? `${evidenceSelection.anchor.platformVideoId} / ${evidenceSelection.anchor.candidateId}`
+                            : common.none}
+                        </strong>
+                      </div>
+                    </div>
+                    <div className="compact-empty-state">
+                      <p>{locale === 'zh-CN' ? '下一步' : 'Next steps'}</p>
+                      {aiRecoveryCopy.nextSteps.map((step) => (
+                        <p key={step} className="subtle-copy">{step}</p>
+                      ))}
+                    </div>
+                    <div className="action-row">
+                      <Link href="/" className="secondary-button">
+                        {aiRecoveryCopy.probeLabel}
+                      </Link>
+                      <form action={continueSourcingTaskAction} className="action-row">
+                        <input type="hidden" name="sourcingTaskId" value={focusedSourcingTask?.id ?? ''} />
+                        <PendingSubmitButton className="primary-button" pendingLabel={actionPendingLabel}>
+                          {aiRecoveryCopy.retryLabel}
+                        </PendingSubmitButton>
+                      </form>
+                    </div>
+                    {(focusedCrawlSession.lastErrorText || focusedCrawlSession.progressNote || evidenceSelection?.aiAnalysis?.failureReason) ? (
+                      <details className="tasks-workbench-details">
+                        <summary>{aiRecoveryCopy.detailsLabel}</summary>
+                        {focusedCrawlSession.progressNote ? (
+                          <p className="subtle-copy">{focusedCrawlSession.progressNote}</p>
+                        ) : null}
+                        {focusedCrawlSession.lastErrorText ? (
+                          <p className="subtle-copy">{focusedCrawlSession.lastErrorText}</p>
+                        ) : null}
+                        {evidenceSelection?.aiAnalysis?.failureReason ? (
+                          <p className="subtle-copy">{evidenceSelection.aiAnalysis.failureReason}</p>
+                        ) : null}
+                      </details>
+                    ) : null}
                   </div>
-                </div>
+                ) : null}
+                {summarizedProgressNote ? (
+                  <div className="notice-card compact-notice-card">
+                    <strong>{locale === 'zh-CN' ? '当前摘要' : 'Current summary'}</strong>
+                    <p className="subtle-copy">{summarizedProgressNote}</p>
+                  </div>
+                ) : null}
                 {focusedCrawlSession.progressNote ? (
-                  <details style={{ marginTop: 16 }}>
+                  <details>
                     <summary>{locale === 'zh-CN' ? '完整 progressNote' : 'Full progressNote'}</summary>
                     <p className="subtle-copy">{focusedCrawlSession.progressNote}</p>
                   </details>
                 ) : null}
+                {summarizedLastError ? (
+                  <div className="notice-card compact-notice-card">
+                    <strong>{taskCopy.lastError}</strong>
+                    <p className="subtle-copy">{summarizedLastError}</p>
+                  </div>
+                ) : null}
                 {focusedCrawlSession.lastErrorText ? (
-                  <details open style={{ marginTop: 12 }}>
-                    <summary>{taskCopy.lastError}</summary>
+                  <details>
+                    <summary>{locale === 'zh-CN' ? '展开完整错误' : 'Open full error'}</summary>
                     <p className="subtle-copy">{focusedCrawlSession.lastErrorText}</p>
                   </details>
                 ) : null}
@@ -620,15 +1307,15 @@ export default async function TasksPage({
                   </div>
                   <div className="tasks-workbench-stage-pill">
                     <span className="eyebrow">{locale === 'zh-CN' ? '动作' : 'Action'}</span>
-                    <strong>{focusedSummary.currentAction}</strong>
+                    <strong>{summarizedCurrentAction ?? common.none}</strong>
                   </div>
                   <div className="tasks-workbench-stage-pill">
                     <span className="eyebrow">{locale === 'zh-CN' ? '等待原因' : 'Waiting'}</span>
-                    <strong>{focusedSummary.waitingReason ?? common.none}</strong>
+                    <strong>{summarizedWaitingReason ?? common.none}</strong>
                   </div>
                   <div className="tasks-workbench-stage-pill">
                     <span className="eyebrow">{locale === 'zh-CN' ? '阻塞原因' : 'Blocking'}</span>
-                    <strong>{focusedSummary.blockingReason ?? common.none}</strong>
+                    <strong>{summarizedBlockingReason ?? common.none}</strong>
                   </div>
                 </div>
                 <div className="inline-meta">
@@ -748,7 +1435,7 @@ export default async function TasksPage({
               </div>
 
               <div className="tasks-workbench-scroll-panel">
-                {evidenceSelection.anchor ? (
+                {evidenceSelection.anchor && evidenceSelection.status !== 'no_data' ? (
                   <>
                     <section className="tasks-workbench-evidence-card">
                       <div className="section-header">
@@ -771,13 +1458,27 @@ export default async function TasksPage({
                           </div>
                           <div className="tasks-workbench-info-card">
                             <span className="eyebrow">{locale === 'zh-CN' ? '状态原因' : 'State reason'}</span>
-                            <strong>{evidenceSelection.candidate?.stateReason ?? common.none}</strong>
+                            <strong>{summarizedCandidateStateReason ?? common.none}</strong>
                           </div>
                           <div className="tasks-workbench-info-card">
                             <span className="eyebrow">{locale === 'zh-CN' ? '失败原因' : 'Failure reason'}</span>
-                            <strong>{evidenceSelection.aiAnalysis?.failureReason ?? common.none}</strong>
+                            <strong>{summarizedAiFailureReason ?? common.none}</strong>
                           </div>
                         </div>
+                        {evidenceSelection.candidate?.stateReason &&
+                        summarizedCandidateStateReason !== evidenceSelection.candidate.stateReason ? (
+                          <details className="tasks-workbench-details">
+                            <summary>{locale === 'zh-CN' ? '展开完整状态原因' : 'Open full state reason'}</summary>
+                            <p className="subtle-copy">{evidenceSelection.candidate.stateReason}</p>
+                          </details>
+                        ) : null}
+                        {evidenceSelection.aiAnalysis?.failureReason &&
+                        summarizedAiFailureReason !== evidenceSelection.aiAnalysis.failureReason ? (
+                          <details className="tasks-workbench-details">
+                            <summary>{locale === 'zh-CN' ? '展开完整失败原因' : 'Open full failure reason'}</summary>
+                            <p className="subtle-copy">{evidenceSelection.aiAnalysis.failureReason}</p>
+                          </details>
+                        ) : null}
                       </section>
 
                       <section className="tasks-workbench-evidence-section">
@@ -797,13 +1498,24 @@ export default async function TasksPage({
                                   frame_{frame.frameIndex + 1} · t={frame.requestedSecond}s · {frame.captureStatus}
                                 </p>
                                 {frame.imagePath ? (
-                                  <Image
-                                    src={buildFrameCaptureImageUrl(frame.imagePath)}
-                                    alt={`frame ${frame.frameIndex + 1}`}
-                                    width={220}
-                                    height={392}
-                                    unoptimized
-                                    className="tasks-workbench-image"
+                                  <FrameLightboxGallery
+                                    title={locale === 'zh-CN' ? '截图预览' : 'Screenshot preview'}
+                                    emptyLabel={locale === 'zh-CN' ? '暂无截图记录。' : 'No screenshot rows yet.'}
+                                    closeLabel={locale === 'zh-CN' ? '关闭' : 'Close'}
+                                    frames={[
+                                      {
+                                        id: `${frame.frameIndex}-${frame.requestedSecond}`,
+                                        imageUrl: buildFrameCaptureImageUrl(frame.imagePath),
+                                        alt: `frame ${frame.frameIndex + 1}`,
+                                        label: `frame_${frame.frameIndex + 1}`,
+                                        meta: [`t=${frame.requestedSecond}s`, frame.captureStatus],
+                                        thumbnailWidth: 220,
+                                        thumbnailHeight: 392,
+                                        lightboxWidth: 720,
+                                        lightboxHeight: 1280,
+                                        thumbnailClassName: 'tasks-workbench-image',
+                                      },
+                                    ]}
                                   />
                                 ) : (
                                   <div className="empty-state" style={{ padding: 12 }}>
@@ -822,13 +1534,24 @@ export default async function TasksPage({
                                 </p>
                                 {evidenceSelection.pageContextCapture.imagePath ? (
                                   <>
-                                    <Image
-                                      src={buildFrameCaptureImageUrl(evidenceSelection.pageContextCapture.imagePath)}
-                                      alt="page context"
-                                      width={220}
-                                      height={310}
-                                      unoptimized
-                                      className="tasks-workbench-image"
+                                    <FrameLightboxGallery
+                                      title={locale === 'zh-CN' ? '页面上下文截图' : 'Page context screenshot'}
+                                      emptyLabel={locale === 'zh-CN' ? '暂无截图记录。' : 'No screenshot rows yet.'}
+                                      closeLabel={locale === 'zh-CN' ? '关闭' : 'Close'}
+                                      frames={[
+                                        {
+                                          id: 'page-context',
+                                          imageUrl: buildFrameCaptureImageUrl(evidenceSelection.pageContextCapture.imagePath),
+                                          alt: 'page context',
+                                          label: 'page_context',
+                                          meta: [evidenceSelection.pageContextCapture.captureStatus],
+                                          thumbnailWidth: 220,
+                                          thumbnailHeight: 310,
+                                          lightboxWidth: 960,
+                                          lightboxHeight: 540,
+                                          thumbnailClassName: 'tasks-workbench-image',
+                                        },
+                                      ]}
                                     />
                                     <p className="subtle-copy">
                                       {buildFrameCaptureImageUrl(evidenceSelection.pageContextCapture.imagePath)}
@@ -866,6 +1589,10 @@ export default async function TasksPage({
                             <strong>{evidenceSelection.aiAnalysis?.providerLabel ?? evidenceSelection.aiAnalysis?.providerMode ?? common.none}</strong>
                           </div>
                           <div className="tasks-workbench-info-card">
+                            <span className="eyebrow">{locale === 'zh-CN' ? '判断依据' : 'Analysis profile'}</span>
+                            <strong>{evidenceSelection.aiAnalysis?.analysisProfileName ?? currentAnalysisProfileName}</strong>
+                          </div>
+                          <div className="tasks-workbench-info-card">
                             <span className="eyebrow">analysisStatus</span>
                             <strong>{evidenceSelection.aiAnalysis?.analysisStatus ?? common.none}</strong>
                           </div>
@@ -874,7 +1601,14 @@ export default async function TasksPage({
                             <strong>{aiSummary.decision ?? common.none}</strong>
                           </div>
                         </div>
-                        <p className="subtle-copy">{aiSummary.reason ?? evidenceSelection.aiAnalysis?.failureReason ?? (locale === 'zh-CN' ? '暂无 AI 原因摘要。' : 'No AI reason summary.')}</p>
+                        <p className="subtle-copy">{summarizedAiReason ?? (locale === 'zh-CN' ? '暂无 AI 原因摘要。' : 'No AI reason summary.')}</p>
+                        {(aiSummary.reason ?? evidenceSelection.aiAnalysis?.failureReason) &&
+                        summarizedAiReason !== (aiSummary.reason ?? evidenceSelection.aiAnalysis?.failureReason) ? (
+                          <details className="tasks-workbench-details">
+                            <summary>{locale === 'zh-CN' ? '展开完整 AI 原因' : 'Open full AI reason'}</summary>
+                            <p className="subtle-copy">{aiSummary.reason ?? evidenceSelection.aiAnalysis?.failureReason}</p>
+                          </details>
+                        ) : null}
                         {evidenceSelection.aiAnalysis?.rawResultJson ? (
                           <details className="tasks-workbench-details">
                             <summary>{locale === 'zh-CN' ? '展开原始 JSON' : 'Expand raw JSON'}</summary>
@@ -890,10 +1624,59 @@ export default async function TasksPage({
                     </section>
                   </>
                 ) : (
-                  <div className="empty-state">
-                    <p>{locale === 'zh-CN' ? '暂无当前视频证据。' : 'No current video evidence.'}</p>
-                    <p className="subtle-copy">{evidenceSelection.selectionReason}</p>
-                  </div>
+                  <section
+                    className="tasks-workbench-evidence-card tasks-workbench-empty-evidence-card"
+                    data-testid="tasks-evidence-empty-state-card"
+                  >
+                    <div className="section-header">
+                      <div>
+                        <h3>{locale === 'zh-CN' ? '当前证据状态' : 'Current evidence state'}</h3>
+                        <p className="subtle-copy">{evidenceSelection.selectionReason}</p>
+                      </div>
+                    </div>
+                    <div className="tasks-workbench-info-grid">
+                      <div className="tasks-workbench-info-card">
+                        <span className="eyebrow">{locale === 'zh-CN' ? '当前阶段' : 'Current stage'}</span>
+                        <strong>{focusedSummary ? getStageLabel(focusedSummary.currentStage, locale) : common.none}</strong>
+                      </div>
+                      <div className="tasks-workbench-info-card">
+                        <span className="eyebrow">{locale === 'zh-CN' ? '截图' : 'Frames'}</span>
+                        <strong>{focusedMilestones.capturedFrames}</strong>
+                      </div>
+                      <div className="tasks-workbench-info-card">
+                        <span className="eyebrow">OCR</span>
+                        <strong>
+                          {focusedMilestones.ocrCompleted +
+                            focusedMilestones.ocrFailed +
+                            focusedMilestones.ocrSkipped}
+                        </strong>
+                      </div>
+                      <div className="tasks-workbench-info-card">
+                        <span className="eyebrow">AI</span>
+                        <strong>{focusedMilestones.analysisCompleted + focusedMilestones.analysisFailed}</strong>
+                      </div>
+                    </div>
+                    <div className="compact-empty-state">
+                      <p>
+                        {locale === 'zh-CN'
+                          ? '当前 focused run 还没有可审计的视频证据包。'
+                          : 'The focused run does not have an auditable video evidence bundle yet.'}
+                      </p>
+                      <p className="subtle-copy">
+                        {focusedCrawlSession?.status === 'running'
+                          ? locale === 'zh-CN'
+                            ? '如果采集正在进行，等待截图、OCR 或 AI 阶段产生当前视频证据。'
+                            : 'If collection is running, wait for frames, OCR, or AI to create current video evidence.'
+                          : focusedCrawlSession?.status === 'paused'
+                            ? locale === 'zh-CN'
+                              ? '当前 run 已暂停，请先查看左侧运行状态里的阻塞摘要。'
+                              : 'The run is paused; check the run-state summary for the blocker first.'
+                            : locale === 'zh-CN'
+                              ? '可以刷新当前状态，或从当前 run 的事件与错误摘要判断下一步。'
+                              : 'Refresh the current state, or use this run’s event and error summaries for the next step.'}
+                      </p>
+                    </div>
+                  </section>
                 )}
               </div>
             </div>
@@ -926,9 +1709,9 @@ export default async function TasksPage({
               {continueTask ? (
                 <form action={continueSourcingTaskAction} className="action-row">
                   <input type="hidden" name="sourcingTaskId" value={continueTask.id} />
-                  <button type="submit" className="secondary-button">
-                    {taskCopy.continueTask}
-                  </button>
+                  <PendingSubmitButton className="secondary-button" pendingLabel={actionPendingLabel}>
+                    {continueTaskLabel}
+                  </PendingSubmitButton>
                 </form>
               ) : null}
               {focusedSourcingTask ? (
@@ -937,16 +1720,18 @@ export default async function TasksPage({
                   <form action={hideSourcingTaskAction} className="action-row" style={{ marginTop: 10 }}>
                     <input type="hidden" name="sourcingTaskId" value={focusedSourcingTask.id} />
                     <input type="hidden" name="taskName" value={focusedSourcingTask.name} />
-                    <button type="submit" className="secondary-button">
+                    <PendingSubmitButton className="secondary-button" pendingLabel={actionPendingLabel}>
                       {locale === 'zh-CN' ? '确认隐藏此任务' : 'Confirm hide'}
-                    </button>
+                    </PendingSubmitButton>
                   </form>
                 </details>
               ) : null}
             </div>
 
-            <details className="tasks-workbench-details">
-              <summary>{locale === 'zh-CN' ? '展开完整配置区' : 'Expand full controls'}</summary>
+            <details className="tasks-workbench-details tasks-workbench-start-settings">
+              <summary>
+                {locale === 'zh-CN' ? '展开启动参数与预设配置' : 'Expand start parameters and preset settings'}
+              </summary>
               <div className="tasks-workbench-details-body">
                 <section id="tasks-start-form" className="tasks-workbench-subsection">
                   <div className="section-header">
@@ -965,14 +1750,16 @@ export default async function TasksPage({
                         <form action={refreshSessionLoginStateAction} className="action-row">
                           <input type="hidden" name="sessionId" value={activeSession.id} />
                           <input type="hidden" name="keywordText" value="" />
-                          <button type="submit" className="secondary-button">
+                          <input type="hidden" name="returnTo" value="/tasks" />
+                          <PendingSubmitButton className="secondary-button" pendingLabel={actionPendingLabel}>
                             {taskCopy.sessionExpiredCallToAction}
-                          </button>
+                          </PendingSubmitButton>
                         </form>
                       ) : null}
                     </div>
                   ) : null}
                   <form action={startCrawlSessionAction} className="form-grid">
+                    <input type="hidden" name="returnTo" value="/tasks" />
                     <div className="form-grid compact-two">
                       <div className="field">
                         <label htmlFor="sessionId">{taskCopy.fields.sessionId}</label>
@@ -987,7 +1774,7 @@ export default async function TasksPage({
                       </div>
                       <div className="field">
                         <label htmlFor="presetId">{taskCopy.fields.presetId}</label>
-                        <select id="presetId" name="presetId" defaultValue={presets[0]?.id ?? ''}>
+                        <select id="presetId" name="presetId" defaultValue="">
                           <option value="">{taskCopy.options.noPreset}</option>
                           {presets.map((preset) => (
                             <option key={preset.id} value={preset.id}>
@@ -998,13 +1785,29 @@ export default async function TasksPage({
                       </div>
                     </div>
                     <div className="field">
+                      <label htmlFor="startAnalysisProfileId">{locale === 'zh-CN' ? '判断依据' : 'Analysis profile'}</label>
+                      <select id="startAnalysisProfileId" name="analysisProfileId" defaultValue="">
+                        <option value="">{locale === 'zh-CN' ? '沿用预设或默认判断依据' : 'Use preset/default profile'}</option>
+                        {analysisProfiles.map((profile) => (
+                          <option key={profile.id} value={profile.id}>
+                            {profile.name}
+                          </option>
+                        ))}
+                      </select>
+                      <p className="subtle-copy">
+                        {locale === 'zh-CN'
+                          ? '留空时会沿用预设绑定的判断依据；如果预设也没绑定，则使用默认判断依据。'
+                          : 'Leave this empty to use the preset profile. If the preset has none, the default profile is used.'}
+                      </p>
+                    </div>
+                    <div className="field">
                       <label htmlFor="keywordText">{taskCopy.fields.keywordText}</label>
                       <input id="keywordText" name="keywordText" placeholder={taskCopy.placeholders.keyword} />
                     </div>
                     <div className="action-row">
-                      <button type="submit" className="primary-button">
+                      <PendingSubmitButton className="primary-button" pendingLabel={actionPendingLabel}>
                         {taskCopy.buttons.start}
-                      </button>
+                      </PendingSubmitButton>
                     </div>
                   </form>
                 </section>
@@ -1017,6 +1820,7 @@ export default async function TasksPage({
                     </div>
                   </div>
                   <form action={launchSessionBrowserAction} className="form-grid">
+                    <input type="hidden" name="returnTo" value="/tasks" />
                     <div className="form-grid compact-two">
                       <div className="field">
                         <label htmlFor="launchSessionId">{taskCopy.fields.sessionId}</label>
@@ -1035,9 +1839,9 @@ export default async function TasksPage({
                       </div>
                     </div>
                     <div className="action-row">
-                      <button type="submit" className="secondary-button">
+                      <PendingSubmitButton className="secondary-button" pendingLabel={actionPendingLabel}>
                         {taskCopy.buttons.open}
-                      </button>
+                      </PendingSubmitButton>
                     </div>
                   </form>
                 </section>
@@ -1096,10 +1900,21 @@ export default async function TasksPage({
                         <input id="captureComments" name="captureComments" type="checkbox" defaultChecked />
                       </div>
                     </div>
+                    <div className="field">
+                      <label htmlFor="createAnalysisProfileId">{locale === 'zh-CN' ? '判断依据' : 'Analysis profile'}</label>
+                      <select id="createAnalysisProfileId" name="analysisProfileId" defaultValue="">
+                        <option value="">{locale === 'zh-CN' ? '默认判断依据' : 'Default analysis profile'}</option>
+                        {analysisProfiles.map((profile) => (
+                          <option key={profile.id} value={profile.id}>
+                            {profile.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                     <div className="action-row">
-                      <button type="submit" className="primary-button">
+                      <PendingSubmitButton className="primary-button" pendingLabel={actionPendingLabel}>
                         {taskCopy.buttons.savePreset}
-                      </button>
+                      </PendingSubmitButton>
                     </div>
                   </form>
                 </section>
@@ -1168,26 +1983,163 @@ export default async function TasksPage({
                               </div>
                             </div>
                             <div className="field">
+                              <label htmlFor={`preset-analysis-profile-${preset.id}`}>{locale === 'zh-CN' ? '判断依据' : 'Analysis profile'}</label>
+                              <select
+                                id={`preset-analysis-profile-${preset.id}`}
+                                name="analysisProfileId"
+                                defaultValue={preset.analysisProfileId ?? ''}
+                              >
+                                <option value="">{locale === 'zh-CN' ? '默认判断依据' : 'Default analysis profile'}</option>
+                                {analysisProfiles.map((profile) => (
+                                  <option key={profile.id} value={profile.id}>
+                                    {profile.name}
+                                  </option>
+                                ))}
+                              </select>
+                              <p className="subtle-copy">
+                                {locale === 'zh-CN'
+                                  ? `当前绑定：${preset.analysisProfileName ?? '默认判断依据'}`
+                                  : `Current binding: ${preset.analysisProfileName ?? 'Default analysis profile'}`}
+                              </p>
+                            </div>
+                            <div className="field">
                               <label htmlFor={`preset-capture-comments-${preset.id}`}>{taskCopy.fields.captureComments}</label>
                               <input id={`preset-capture-comments-${preset.id}`} name="captureComments" type="checkbox" defaultChecked={preset.captureComments} />
                             </div>
                             <div className="action-row">
-                              <button type="submit" className="secondary-button">
+                              <PendingSubmitButton className="secondary-button" pendingLabel={actionPendingLabel}>
                                 {locale === 'zh-CN' ? '保存预设修改' : 'Save preset changes'}
-                              </button>
+                              </PendingSubmitButton>
                             </div>
                           </form>
                           <form action={hideTaskPresetAction} className="action-row" style={{ marginTop: 8 }}>
                             <input type="hidden" name="presetId" value={preset.id} />
-                            <button type="submit" className="secondary-button">
-                              {locale === 'zh-CN' ? '删除并隐藏此预设' : 'Hide this preset'}
-                            </button>
+                            <PendingSubmitButton className="secondary-button" pendingLabel={actionPendingLabel}>
+                              {locale === 'zh-CN' ? '隐藏此预设' : 'Hide this preset'}
+                            </PendingSubmitButton>
                           </form>
                         </article>
                       ))
                     )}
                   </div>
                 </section>
+
+              </div>
+            </details>
+
+            <details className="tasks-workbench-details tasks-workbench-profile-manager">
+              <summary>{ANALYSIS_PROFILE_MANAGER_LABELS[locale]}</summary>
+              <div className="tasks-workbench-details-body">
+                      <p className="subtle-copy">
+                        {locale === 'zh-CN'
+                          ? '默认只显示入口，避免配置区继续膨胀。需要时再展开创建、编辑或隐藏判断依据。'
+                          : 'This stays collapsed by default so the controls area does not become another giant configuration page.'}
+                      </p>
+
+                      <details className="tasks-workbench-details">
+                        <summary>{locale === 'zh-CN' ? '新建判断依据' : 'Create analysis profile'}</summary>
+                        <form action={createAnalysisProfileAction} className="form-grid">
+                          <div className="field">
+                            <label htmlFor="analysis-profile-name">{locale === 'zh-CN' ? '名称' : 'Name'}</label>
+                            <input id="analysis-profile-name" name="name" required />
+                          </div>
+                          <div className="field">
+                            <label htmlFor="analysis-profile-description">{locale === 'zh-CN' ? '说明' : 'Description'}</label>
+                            <textarea id="analysis-profile-description" name="description" />
+                          </div>
+                          <div className="field">
+                            <label htmlFor="analysis-profile-promptInstructions">promptInstructions</label>
+                            <textarea
+                              id="analysis-profile-promptInstructions"
+                              name={ANALYSIS_PROFILE_FIELD_NAMES.promptInstructions}
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor="analysis-profile-jsonSchemaHint">jsonSchemaHint</label>
+                            <textarea
+                              id="analysis-profile-jsonSchemaHint"
+                              name={ANALYSIS_PROFILE_FIELD_NAMES.jsonSchemaHint}
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor="analysis-profile-acceptanceNotes">acceptanceNotes</label>
+                            <textarea
+                              id="analysis-profile-acceptanceNotes"
+                              name={ANALYSIS_PROFILE_FIELD_NAMES.acceptanceNotes}
+                            />
+                          </div>
+                          <div className="action-row">
+                            <PendingSubmitButton className="secondary-button" pendingLabel={actionPendingLabel}>
+                              {locale === 'zh-CN' ? '保存判断依据' : 'Save analysis profile'}
+                            </PendingSubmitButton>
+                          </div>
+                        </form>
+                      </details>
+
+                      <div className="stack-list">
+                        {analysisProfiles.map((profile) => (
+                          <article key={profile.id} className="stack-item">
+                            <div className="inline-meta">
+                              <strong>{profile.name}</strong>
+                              {profile.isDefault ? (
+                                <span className="tag tag-evidence">{locale === 'zh-CN' ? '默认' : 'Default'}</span>
+                              ) : null}
+                            </div>
+                            <p className="subtle-copy">{profile.description || (locale === 'zh-CN' ? '暂无说明。' : 'No description.')}</p>
+                            <details className="tasks-workbench-details">
+                              <summary>{locale === 'zh-CN' ? '编辑判断依据' : 'Edit analysis profile'}</summary>
+                              <form action={updateAnalysisProfileAction} className="form-grid">
+                                <input type="hidden" name="analysisProfileId" value={profile.id} />
+                                <div className="field">
+                                  <label htmlFor={`analysis-profile-edit-name-${profile.id}`}>{locale === 'zh-CN' ? '名称' : 'Name'}</label>
+                                  <input id={`analysis-profile-edit-name-${profile.id}`} name="name" defaultValue={profile.name} required />
+                                </div>
+                                <div className="field">
+                                  <label htmlFor={`analysis-profile-edit-description-${profile.id}`}>{locale === 'zh-CN' ? '说明' : 'Description'}</label>
+                                  <textarea id={`analysis-profile-edit-description-${profile.id}`} name="description" defaultValue={profile.description} />
+                                </div>
+                                <div className="field">
+                                  <label htmlFor={`analysis-profile-edit-prompt-${profile.id}`}>promptInstructions</label>
+                                  <textarea
+                                    id={`analysis-profile-edit-prompt-${profile.id}`}
+                                    name={ANALYSIS_PROFILE_FIELD_NAMES.promptInstructions}
+                                    defaultValue={profile.promptInstructions}
+                                  />
+                                </div>
+                                <div className="field">
+                                  <label htmlFor={`analysis-profile-edit-schema-${profile.id}`}>jsonSchemaHint</label>
+                                  <textarea
+                                    id={`analysis-profile-edit-schema-${profile.id}`}
+                                    name={ANALYSIS_PROFILE_FIELD_NAMES.jsonSchemaHint}
+                                    defaultValue={profile.jsonSchemaHint}
+                                  />
+                                </div>
+                                <div className="field">
+                                  <label htmlFor={`analysis-profile-edit-acceptance-${profile.id}`}>acceptanceNotes</label>
+                                  <textarea
+                                    id={`analysis-profile-edit-acceptance-${profile.id}`}
+                                    name={ANALYSIS_PROFILE_FIELD_NAMES.acceptanceNotes}
+                                    defaultValue={profile.acceptanceNotes}
+                                  />
+                                </div>
+                                <div className="action-row">
+                                  <PendingSubmitButton className="secondary-button" pendingLabel={actionPendingLabel}>
+                                    {locale === 'zh-CN' ? '保存判断依据修改' : 'Save analysis profile changes'}
+                                  </PendingSubmitButton>
+                                </div>
+                              </form>
+                            </details>
+                            {!profile.isDefault ? (
+                              <form action={hideAnalysisProfileAction} className="action-row" style={{ marginTop: 8 }}>
+                                <input type="hidden" name="analysisProfileId" value={profile.id} />
+                                <PendingSubmitButton className="secondary-button" pendingLabel={actionPendingLabel}>
+                                  {locale === 'zh-CN' ? '隐藏此判断依据' : 'Hide this analysis profile'}
+                                </PendingSubmitButton>
+                              </form>
+                            ) : null}
+                          </article>
+                        ))}
+                      </div>
               </div>
             </details>
           </div>
@@ -1247,6 +2199,7 @@ export default async function TasksPage({
                           )}
                           <span className="tag">{taskCopy.collectedCountLabel}: {crawlSession.collectedCount}</span>
                           <span className="tag">{taskCopy.approvedCountLabel}: {crawlSession.approvedCount}</span>
+                          <span className="tag">{locale === 'zh-CN' ? '判断依据' : 'Analysis profile'}: {crawlSession.analysisProfileName ?? common.none}</span>
                           <span className="tag">{locale === 'zh-CN' ? '创建时间' : 'Created'}: {formatTimestamp(crawlSession.createdAt, locale)}</span>
                           {pausedDisposition ? (
                             <span className="tag">
@@ -1282,6 +2235,9 @@ export default async function TasksPage({
                           <p className="subtle-copy">
                             {common.session}: {task.sessionProfileName ?? taskCopy.unknownSession} · {common.preset}: {task.presetName ?? taskCopy.nonePreset}
                           </p>
+                          <p className="subtle-copy">
+                            {locale === 'zh-CN' ? '判断依据' : 'Analysis profile'}: {task.analysisProfileName ?? common.none}
+                          </p>
                         </div>
                         <StatusPill value={task.status} locale={locale} />
                       </div>
@@ -1300,9 +2256,16 @@ export default async function TasksPage({
                           {task.status === 'collected_limit_reached' && task.approvedCount < task.approvedCountTarget ? (
                             <form action={continueSourcingTaskAction} className="action-row">
                               <input type="hidden" name="sourcingTaskId" value={task.id} />
-                              <button type="submit" className="secondary-button task-card-button">
+                              <PendingSubmitButton className="secondary-button task-card-button" pendingLabel={actionPendingLabel}>
                                 {taskCopy.continueTask}
-                              </button>
+                              </PendingSubmitButton>
+                            </form>
+                          ) : task.status === 'active' && task.retryNeededCount > 0 ? (
+                            <form action={continueSourcingTaskAction} className="action-row">
+                              <input type="hidden" name="sourcingTaskId" value={task.id} />
+                              <PendingSubmitButton className="secondary-button task-card-button" pendingLabel={actionPendingLabel}>
+                                {locale === 'zh-CN' ? '继续/重试此任务' : 'Continue/retry this task'}
+                              </PendingSubmitButton>
                             </form>
                           ) : (
                             <p className="subtle-copy task-card-action-hint">
@@ -1327,9 +2290,9 @@ export default async function TasksPage({
                             <form action={hideSourcingTaskAction} className="action-row">
                               <input type="hidden" name="sourcingTaskId" value={task.id} />
                               <input type="hidden" name="taskName" value={task.name} />
-                              <button type="submit" className="secondary-button task-card-button">
+                              <PendingSubmitButton className="secondary-button task-card-button" pendingLabel={actionPendingLabel}>
                                 {locale === 'zh-CN' ? '确认隐藏此任务' : 'Confirm hide'}
-                              </button>
+                              </PendingSubmitButton>
                             </form>
                           </details>
                         </div>

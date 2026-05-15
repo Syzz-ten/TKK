@@ -25,12 +25,13 @@ const statusLabels: Record<Locale, Record<CrawlSessionStatus | string, string>> 
     manual: '人工维护',
     inactive: '未激活',
     unknown: '未知',
+    state_checking: '正在检查状态',
     checking: '检测中',
     ready: '可用',
     login_blocked: '登录弹层拦截',
     expired: '已失效',
     restricted: '疑似受限',
-    uncertain: '待人工确认',
+    uncertain: '未确认可用',
     attach_failed: '接管浏览器失败',
     search_ready: '搜索页可操作',
     playback_ready: '播放页可操作',
@@ -72,12 +73,13 @@ const statusLabels: Record<Locale, Record<CrawlSessionStatus | string, string>> 
     manual: 'Manual',
     inactive: 'Inactive',
     unknown: 'Unknown',
+    state_checking: 'Checking status',
     checking: 'Checking',
     ready: 'Ready',
     login_blocked: 'Login blocked',
     expired: 'Expired',
     restricted: 'Restricted',
-    uncertain: 'Needs confirmation',
+    uncertain: 'Not yet confirmed usable',
     attach_failed: 'Browser attach failed',
     search_ready: 'Search ready',
     playback_ready: 'Playback ready',
@@ -298,7 +300,7 @@ const dictionary = {
         captureComments: '抓取可见评论',
       },
       placeholders: {
-        keyword: 'pregnancy',
+        keyword: '输入本次要搜索的关键词或短语',
         presetName: '孕期 / 20 条通过 / 100 条采集上限',
       },
       options: {
@@ -647,7 +649,7 @@ const dictionary = {
         captureComments: 'Capture visible comments',
       },
       placeholders: {
-        keyword: 'pregnancy',
+        keyword: 'Enter the keyword or phrase for this run',
         presetName: 'Pregnancy / 20 approved / 100 collected limit',
       },
       options: {
@@ -811,8 +813,6 @@ export function getStatusLabel(status: string, locale: Locale) {
 }
 
 export { LOCALE_COOKIE }
-
-
 
 
 
