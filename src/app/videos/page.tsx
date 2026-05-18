@@ -1,10 +1,10 @@
-import { saveAnalysisEvaluationAction } from '@/lib/actions'
+import { refreshVideoMetricsAction, saveAnalysisEvaluationAction } from '@/lib/actions'
 import { FrameLightboxGallery } from '@/components/frame-lightbox-gallery'
 import { PendingSubmitButton } from '@/components/pending-submit-button'
 import { StatusPill } from '@/components/status-pill'
 import { getEvidenceAgreementDetails, type EvidenceAgreement } from '@/lib/domain/evidence-agreement'
 import { filterReviewRows } from '@/lib/domain/review-export'
-import { computeGrowthMetrics, formatMetric } from '@/lib/domain/video-metrics'
+import { computeGrowthMetrics, formatMetric, formatPositiveDelta } from '@/lib/domain/video-metrics'
 import { getDictionary, getStatusLabel } from '@/lib/i18n'
 import { getCurrentLocale } from '@/lib/i18n.server'
 import { getReviewInsights } from '@/lib/repository'
@@ -38,19 +38,95 @@ function summarizeText(value: string | null | undefined, maxLength = 150) {
 }
 
 function getVideosActionErrorNotice(code: string, locale: 'zh-CN' | 'en') {
-  if (code !== 'evaluation_invalid_submission') {
-    return null
-  }
-
-  return locale === 'zh-CN'
-    ? {
+  const notices = {
+    'zh-CN': {
+      evaluation_invalid_submission: {
         title: '评估没有保存。',
         message: '缺少视频 ID 或评估状态无效。请刷新页面后重新点击评估按钮。',
-      }
-    : {
+      },
+      metric_refresh_missing_video: {
+        title: '指标刷新没有执行。',
+        message: '缺少视频 ID。请刷新复核页后重试。',
+      },
+      metric_refresh_missing_source_url: {
+        title: '指标刷新没有执行。',
+        message: '缺少可打开的源视频链接，无法刷新指标。',
+      },
+      metric_refresh_missing_session: {
+        title: '指标刷新没有执行。',
+        message: '没有可用的已登录会话。请先在账号页确认 TikTok 会话可用。',
+      },
+      metric_refresh_session_busy: {
+        title: '指标刷新没有执行。',
+        message: '当前会话正在执行采集任务。为避免打断运行中的浏览器，本次指标刷新已取消。',
+      },
+      metric_refresh_no_metrics: {
+        title: '指标刷新没有保存。',
+        message: '当前 TikTok 页面没有读到点赞、评论或收藏计数，因此没有写入新的指标快照。',
+      },
+      metric_refresh_failed: {
+        title: '指标刷新失败。',
+        message: '请确认 TikTok 页面可访问后重试。',
+      },
+    },
+    en: {
+      evaluation_invalid_submission: {
         title: 'The evaluation was not saved.',
         message: 'The video ID or evaluation status was missing. Refresh the page and try again.',
-      }
+      },
+      metric_refresh_missing_video: {
+        title: 'Metric refresh did not run.',
+        message: 'The video ID was missing. Refresh the review page and try again.',
+      },
+      metric_refresh_missing_source_url: {
+        title: 'Metric refresh did not run.',
+        message: 'No source video URL is available, so metrics cannot be refreshed.',
+      },
+      metric_refresh_missing_session: {
+        title: 'Metric refresh did not run.',
+        message: 'No ready logged-in session is available. Check the TikTok session first.',
+      },
+      metric_refresh_session_busy: {
+        title: 'Metric refresh did not run.',
+        message: 'This session is currently running a crawl. Metric refresh was cancelled to avoid interrupting it.',
+      },
+      metric_refresh_no_metrics: {
+        title: 'Metric refresh was not saved.',
+        message: 'No like, comment, or favorite counts were read from the TikTok page, so no metric snapshot was written.',
+      },
+      metric_refresh_failed: {
+        title: 'Metric refresh failed.',
+        message: 'Confirm the TikTok page is reachable and try again.',
+      },
+    },
+  } as const
+
+  return notices[locale][code as keyof typeof notices[typeof locale]] ?? null
+}
+
+function formatTimestamp(value: string | null | undefined, locale: 'zh-CN' | 'en') {
+  if (!value) {
+    return '—'
+  }
+
+  return new Date(value).toLocaleString(locale === 'zh-CN' ? 'zh-CN' : 'en-US', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+function renderMetricWithDelta(value: number | null | undefined, delta: number | null) {
+  const formattedDelta = formatPositiveDelta(delta)
+
+  return (
+    <>
+      {formatMetric(value ?? null)}
+      {formattedDelta ? <span className="metric-delta-positive"> {formattedDelta}</span> : null}
+    </>
+  )
 }
 
 function normalizeAiFilter(value: string): AiFilter {
@@ -146,6 +222,7 @@ export default async function VideosPage({
   const common = copy.common
   const videoCopy = copy.videos
   const actionPendingLabel = locale === 'zh-CN' ? '保存中...' : 'Saving...'
+  const metricRefreshPendingLabel = videoCopy.refreshMetricsPending
   const resolvedSearchParams = (await searchParams) ?? {}
   const aiFilter = normalizeAiFilter(normalizeQueryValue(resolvedSearchParams.aiFilter))
   const evaluationFilter = normalizeEvaluationFilter(normalizeQueryValue(resolvedSearchParams.evaluationFilter))
@@ -254,6 +331,9 @@ export default async function VideosPage({
               const aiSceneSummary = summarizeText(latestAiAnalysis?.sceneSummary ?? '', 140)
               const aiFailureSummary = summarizeText(latestAiAnalysis?.failureReason ?? '', 120)
               const selectedEvaluation = video.latestEvaluation?.evaluationStatus ?? null
+              const sourceVideoUrl = video.latestSnapshot?.url ?? video.url
+              const latestSnapshot = video.latestSnapshot
+              const previousSnapshot = video.previousSnapshot
 
               return (
                 <article key={video.id} className="review-video-card">
@@ -353,24 +433,35 @@ export default async function VideosPage({
 
                   <div className="review-video-summary-panel">
                     <strong>{video.authorHandle ? `@${video.authorHandle}` : video.platformVideoId}</strong>
+                    <details className="review-summary-details">
+                      <summary>{videoCopy.fullCaption}</summary>
+                      <p className="subtle-copy">{video.caption ?? videoCopy.noCaption}</p>
+                    </details>
                     <p className="subtle-copy">{captionSummary}</p>
-                    {video.caption && captionSummary !== video.caption ? (
-                      <details className="review-summary-details">
-                        <summary>{locale === 'zh-CN' ? '展开完整文案' : 'Open full caption'}</summary>
-                        <p className="subtle-copy">{video.caption}</p>
-                      </details>
+                    {sourceVideoUrl ? (
+                      <p className="source-video-link-row">
+                        <span>{videoCopy.openSourceVideo}: </span>
+                        <a href={sourceVideoUrl} target="_blank" rel="noreferrer" className="source-video-link">
+                          {sourceVideoUrl}
+                        </a>
+                      </p>
                     ) : null}
                     <div className="inline-meta">
                       <span className="tag">{common.duration}: {video.durationSeconds ?? '—'}s</span>
-                      <span className="tag">{common.views}: {formatMetric(video.latestSnapshot?.viewCount ?? null)}</span>
-                      <span className="tag">{common.comments}: {formatMetric(video.latestSnapshot?.commentCount ?? null)}</span>
+                      <span className="tag">{common.likes}: {renderMetricWithDelta(latestSnapshot?.likeCount ?? null, growth.likeDelta)}</span>
+                      <span className="tag">{common.comments}: {renderMetricWithDelta(latestSnapshot?.commentCount ?? null, growth.commentDelta)}</span>
+                      <span className="tag">{common.favorites}: {renderMetricWithDelta(latestSnapshot?.favoriteCount ?? null, growth.favoriteDelta)}</span>
                     </div>
                     <div className="review-summary-grid">
-                      <span>{videoCopy.published}: {video.publishTimestamp ? new Date(video.publishTimestamp).toLocaleString(locale === 'zh-CN' ? 'zh-CN' : 'en-US') : '—'}</span>
+                      <span>{videoCopy.published}: {formatTimestamp(video.publishTimestamp, locale)}</span>
+                      <span>{videoCopy.lastCollectedAt}: {formatTimestamp(previousSnapshot?.snapshotTimestamp, locale)}</span>
+                      <span>{videoCopy.currentCollectedAt}: {formatTimestamp(latestSnapshot?.snapshotTimestamp, locale)}</span>
+                      <span>{common.views}: {formatMetric(latestSnapshot?.viewCount ?? null)}</span>
                       <span>{videoCopy.viewDelta}: {formatMetric(growth.viewDelta)}</span>
                       <span>{common.ratio}: {growth.viewRatio ?? '—'}</span>
                       <span>{videoCopy.likeDelta}: {formatMetric(growth.likeDelta)}</span>
                       <span>{videoCopy.commentDelta}: {formatMetric(growth.commentDelta)}</span>
+                      <span>{videoCopy.favoriteDelta}: {formatMetric(growth.favoriteDelta)}</span>
                     </div>
                     <div>
                       <strong>{videoCopy.overlayText}</strong>
@@ -468,6 +559,13 @@ export default async function VideosPage({
                           {new Date(video.latestEvaluation.createdAt).toLocaleString(locale === 'zh-CN' ? 'zh-CN' : 'en-US')}
                         </p>
                       ) : null}
+                      <form action={refreshVideoMetricsAction} className="inline-meta review-action-group">
+                        <input type="hidden" name="videoId" value={video.id} />
+                        <input type="hidden" name="returnTo" value={videoReturnTo} />
+                        <PendingSubmitButton className="secondary-button" pendingLabel={metricRefreshPendingLabel}>
+                          {videoCopy.refreshMetrics}
+                        </PendingSubmitButton>
+                      </form>
                       <form action={saveAnalysisEvaluationAction} className="inline-meta review-action-group">
                         <input type="hidden" name="videoId" value={video.id} />
                         <input type="hidden" name="candidateId" value={video.latestTaskCandidate?.id ?? ''} />

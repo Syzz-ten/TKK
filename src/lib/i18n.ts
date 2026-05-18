@@ -131,6 +131,7 @@ const dictionary = {
       views: '播放',
       likes: '点赞',
       comments: '评论',
+      favorites: '收藏',
       ratio: '倍率',
       target: '目标',
       seen: '已浏览',
@@ -334,6 +335,18 @@ const dictionary = {
       viewDelta: '播放增量',
       likeDelta: '点赞增量',
       commentDelta: '评论增量',
+      favoriteDelta: '收藏增量',
+      openSourceVideo: '打开源视频',
+      refreshMetrics: '刷新指标',
+      refreshMetricsPending: '刷新中...',
+      lastCollectedAt: '上次采集',
+      currentCollectedAt: '本次采集',
+      fullCaption: '展开完整文案',
+      metricRefreshMissingSourceUrl: '缺少可打开的源视频链接，无法刷新指标。',
+      metricRefreshMissingSession: '没有可用的已登录会话。请先在账号页确认 TikTok 会话可用。',
+      metricRefreshSessionBusy: '当前会话正在执行采集任务。为避免打断运行中的浏览器，本次指标刷新已取消。',
+      metricRefreshNoMetrics: '当前 TikTok 页面没有读到点赞、评论或收藏计数，因此没有写入新的指标快照。',
+      metricRefreshFailed: '指标刷新失败。请确认 TikTok 页面可访问后重试。',
       aiStatusLabel: 'AI 状态',
       aiProviderLabel: 'AI 提供方',
       aiSceneSummary: '场景摘要',
@@ -480,6 +493,7 @@ const dictionary = {
       views: 'Views',
       likes: 'Likes',
       comments: 'Comments',
+      favorites: 'Favorites',
       ratio: 'Ratio',
       target: 'Target',
       seen: 'Seen',
@@ -683,6 +697,18 @@ const dictionary = {
       viewDelta: 'View delta',
       likeDelta: 'Likes delta',
       commentDelta: 'Comment delta',
+      favoriteDelta: 'Favorite delta',
+      openSourceVideo: 'Open source video',
+      refreshMetrics: 'Refresh metrics',
+      refreshMetricsPending: 'Refreshing...',
+      lastCollectedAt: 'Previous collection',
+      currentCollectedAt: 'Current collection',
+      fullCaption: 'Open full caption',
+      metricRefreshMissingSourceUrl: 'No source video URL is available, so metrics cannot be refreshed.',
+      metricRefreshMissingSession: 'No ready logged-in session is available. Check the TikTok session first.',
+      metricRefreshSessionBusy: 'This session is currently running a crawl. Metric refresh was cancelled to avoid interrupting it.',
+      metricRefreshNoMetrics: 'No like, comment, or favorite counts were read from the TikTok page, so no metric snapshot was written.',
+      metricRefreshFailed: 'Metric refresh failed. Confirm the TikTok page is reachable and try again.',
       aiStatusLabel: 'AI status',
       aiProviderLabel: 'AI provider',
       aiSceneSummary: 'Scene summary',
@@ -813,8 +839,6 @@ export function getStatusLabel(status: string, locale: Locale) {
 }
 
 export { LOCALE_COOKIE }
-
-
 
 
 

@@ -495,6 +495,26 @@ summary:focus-visible {
   color: var(--ink);
 }
 
+.source-video-link-row {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.92rem;
+  overflow-wrap: anywhere;
+}
+
+.source-video-link {
+  color: var(--accent-strong);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+
+.metric-delta-positive {
+  color: #13845f;
+  font-weight: 800;
+}
+
 .button-selected {
   border: 1px solid rgba(230, 87, 63, 0.36);
   background: var(--accent-soft);

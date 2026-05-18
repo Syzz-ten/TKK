@@ -216,6 +216,25 @@ Automatic triage must remain conservative. For pregnancy/postpartum or other sen
 
 `collection-first` is retained only as a possible future fast-sampling mode. It is not the default真人测试 mode in this phase.
 
+### 11. Review-page source links and metric refresh
+The `/videos` review page is also the operator surface for lightweight post-collection metric checks. Each review card must keep the evidence review context visible while exposing:
+- a safe source-video link labeled `打开源视频 / Open source video`
+- latest visible like, comment, and favorite counts when available
+- previous and current snapshot collection timestamps
+- positive-only deltas for likes, comments, and favorites
+- existing view-count, view-delta, and ratio fields, with `—` when the product has not collected a reliable value
+
+Single-video metric refresh is intentionally not a crawl run. It may write a metric-only `video_snapshots` row with `crawl_session_id = null`, but it must not:
+- capture screenshots
+- run OCR
+- run AI analysis
+- create or enqueue candidates
+- change candidate workflow state
+- update candidate evidence snapshot ownership
+- increment sourcing-task or crawl-run collection counters
+
+Metric refresh uses a ready reusable TikTok browser session and opens an independent temporary page for the source video. It reads only visible DOM counts for likes, comments, and favorites. If all three metrics are missing, the refresh must fail visibly and must not write an empty snapshot that would replace the latest review display. Metric-only snapshots can participate in growth calculations, but manual review and candidate evidence binding must continue to prefer AI/evidence snapshots over metric-only snapshots.
+
 ## Non-goals
 - proxy rotation, stealth browsing, or anti-detection evasion
 - fingerprint spoofing
@@ -227,6 +246,8 @@ Automatic triage must remain conservative. For pregnancy/postpartum or other sen
 - expanding OCR/AI precision as the main goal of this round
 - repairing AI provider/config/network failures as part of the runtime panel phase
 - collection-first operation as the default真人测试 mode
+- video downloading
+- account-page deep collection for view counts in the review metric refresh flow
 
 ## Constraints
 - TikTok page structure and login gating may still change over time.

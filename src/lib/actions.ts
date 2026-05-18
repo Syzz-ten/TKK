@@ -12,22 +12,27 @@ import {
   inferTikTokSessionState,
   resolvePersistedTikTokSessionState,
 } from '@/lib/tiktok/session-state'
+import { extractTikTokVisibleMetrics, type ExtractedTikTokVisibleMetrics } from '@/lib/tiktok/extract-current-video'
 import {
   createAnalysisProfile,
   createCrawlSession,
+  createMetricRefreshSnapshot,
   createMonitoredAccount,
   createSessionProfile,
   createSourcingTask,
   createTaskPreset,
   extendSourcingTaskCollectedLimit,
+  findBusyCrawlSessionForSession,
   getActiveSessionProfile,
   getAnalysisProfileById,
   getSourcingTaskById,
   getSessionProfileById,
   getTaskPresetById,
+  getVideoRefreshTarget,
   hideAnalysisProfile,
   hideSessionProfile,
   hideTaskPreset,
+  listSessionProfiles,
   resolveEffectiveAnalysisProfile,
   saveAnalysisEvaluation,
   setSourcingTaskUiVisibility,
@@ -81,6 +86,12 @@ type ActionErrorCode =
   | 'missing_analysis_profile_id'
   | 'analysis_profile_not_found'
   | 'evaluation_invalid_submission'
+  | 'metric_refresh_missing_video'
+  | 'metric_refresh_missing_source_url'
+  | 'metric_refresh_missing_session'
+  | 'metric_refresh_session_busy'
+  | 'metric_refresh_no_metrics'
+  | 'metric_refresh_failed'
 
 const allowedActionReturnPaths = new Set<ActionReturnPath>([
   '/sessions',
@@ -125,6 +136,80 @@ function redirectActionError(formData: FormData, fallbackPath: ActionReturnPath,
   const redirectUrl = new URL(returnPath, 'http://tkcclto.local')
   redirectUrl.searchParams.set('actionError', code)
   redirect(`${redirectUrl.pathname}${redirectUrl.search}`)
+}
+
+function shouldPersistMetricRefreshSnapshot(metrics: {
+  likeCount: number | null
+  commentCount: number | null
+  favoriteCount: number | null
+}) {
+  return metrics.likeCount != null || metrics.commentCount != null || metrics.favoriteCount != null
+}
+
+type MetricRefreshPage = {
+  goto(url: string, options: { waitUntil: 'domcontentloaded'; timeout: number }): Promise<unknown>
+  waitForTimeout(timeoutMs: number): Promise<unknown>
+  isClosed(): boolean
+  close(): Promise<unknown>
+}
+
+type MetricRefreshActionDeps = {
+  launchSessionBrowser(options: Parameters<typeof launchSessionBrowser>[0]): Promise<{
+    context: {
+      newPage(): Promise<MetricRefreshPage>
+    }
+  }>
+  extractTikTokVisibleMetrics(page: MetricRefreshPage): Promise<ExtractedTikTokVisibleMetrics>
+  metricExtractionTimeoutMs?: number
+}
+
+const defaultMetricRefreshActionDeps: MetricRefreshActionDeps = {
+  launchSessionBrowser: launchSessionBrowser as MetricRefreshActionDeps['launchSessionBrowser'],
+  extractTikTokVisibleMetrics: extractTikTokVisibleMetrics as MetricRefreshActionDeps['extractTikTokVisibleMetrics'],
+}
+
+async function withActionTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null
+
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`${label} timed out after ${timeoutMs}ms.`))
+        }, timeoutMs)
+      }),
+    ])
+  } finally {
+    if (timer) {
+      clearTimeout(timer)
+    }
+  }
+}
+
+async function extractTikTokVisibleMetricsWithRetry(
+  page: MetricRefreshPage,
+  deps: Pick<MetricRefreshActionDeps, 'extractTikTokVisibleMetrics'>,
+  timeoutMs = 12000,
+) {
+  const startedAt = Date.now()
+  let latestMetrics: ExtractedTikTokVisibleMetrics = {
+    url: null,
+    likeCount: null,
+    commentCount: null,
+    favoriteCount: null,
+  }
+
+  while (Date.now() - startedAt < timeoutMs) {
+    latestMetrics = await deps.extractTikTokVisibleMetrics(page)
+    if (shouldPersistMetricRefreshSnapshot(latestMetrics)) {
+      return latestMetrics
+    }
+
+    await page.waitForTimeout(1000)
+  }
+
+  return latestMetrics
 }
 
 function getWorkerLaunchFailureMessage(error: unknown, scriptRelativePath: string) {
@@ -759,6 +844,120 @@ export async function saveAnalysisEvaluationAction(formData: FormData) {
 
   revalidatePath('/videos')
   revalidateCorePages()
+}
+
+function getReadySessionForMetricRefresh() {
+  const activeSession = getActiveSessionProfile()
+  if (activeSession?.loginState === 'ready') {
+    return activeSession
+  }
+
+  return listSessionProfiles().find((session) => session.loginState === 'ready') ?? null
+}
+
+function normalizeMetricRefreshSourceUrl(value: string | null | undefined) {
+  if (!value?.trim()) {
+    return null
+  }
+
+  try {
+    const url = new URL(value.trim())
+    if (!['http:', 'https:'].includes(url.protocol)) {
+      return null
+    }
+
+    return url.toString()
+  } catch {
+    return null
+  }
+}
+
+export async function refreshVideoMetricsAction(
+  formData: FormData,
+  deps: MetricRefreshActionDeps = defaultMetricRefreshActionDeps,
+) {
+  const videoId = String(formData.get('videoId') ?? '').trim()
+  if (!videoId) {
+    return redirectActionError(formData, '/videos', 'metric_refresh_missing_video')
+  }
+
+  const target = getVideoRefreshTarget(videoId)
+  if (!target) {
+    return redirectActionError(formData, '/videos', 'metric_refresh_missing_video')
+  }
+
+  const sourceUrl = normalizeMetricRefreshSourceUrl(target.sourceUrl)
+  if (!sourceUrl) {
+    return redirectActionError(formData, '/videos', 'metric_refresh_missing_source_url')
+  }
+
+  const session = getReadySessionForMetricRefresh()
+  if (!session) {
+    return redirectActionError(formData, '/videos', 'metric_refresh_missing_session')
+  }
+
+  const busyRun = findBusyCrawlSessionForSession(session.id)
+  if (busyRun) {
+    return redirectActionError(formData, '/videos', 'metric_refresh_session_busy')
+  }
+
+  let refreshPage: MetricRefreshPage | null = null
+  let metricRefreshError: Extract<ActionErrorCode, 'metric_refresh_no_metrics' | 'metric_refresh_failed'> | null = null
+
+  try {
+    const sessionBrowser = await withActionTimeout(
+      deps.launchSessionBrowser({
+        sessionProfile: session,
+        initialUrl: 'https://www.tiktok.com/',
+        forceNavigateToInitialUrl: false,
+      }),
+      15000,
+      'Metric refresh browser attach',
+    )
+    refreshPage = await withActionTimeout(sessionBrowser.context.newPage(), 5000, 'Metric refresh page creation')
+    await withActionTimeout(
+      refreshPage.goto(sourceUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }),
+      17000,
+      'Metric refresh page open',
+    )
+    const metrics = await withActionTimeout(
+      extractTikTokVisibleMetricsWithRetry(refreshPage, deps, deps.metricExtractionTimeoutMs ?? 12000),
+      (deps.metricExtractionTimeoutMs ?? 12000) + 2000,
+      'Metric refresh DOM extraction',
+    )
+
+    if (!shouldPersistMetricRefreshSnapshot(metrics)) {
+      metricRefreshError = 'metric_refresh_no_metrics'
+    } else {
+      createMetricRefreshSnapshot({
+        videoId: target.videoId,
+        url: metrics.url ?? sourceUrl,
+        likeCount: metrics.likeCount,
+        commentCount: metrics.commentCount,
+        favoriteCount: metrics.favoriteCount,
+        accessState: 'active',
+        statusReason: 'Metric refresh completed from visible TikTok DOM.',
+      })
+    }
+  } catch (error) {
+    console.error('Metric refresh failed.', error)
+    metricRefreshError = 'metric_refresh_failed'
+  } finally {
+    if (refreshPage && !refreshPage.isClosed()) {
+      try {
+        await refreshPage.close()
+      } catch {
+        // The temporary page may already be gone if the user closed it manually.
+      }
+    }
+  }
+
+  if (metricRefreshError) {
+    return redirectActionError(formData, '/videos', metricRefreshError)
+  }
+
+  safeRevalidatePath('/videos')
+  redirect(resolveActionReturnPath(formData, '/videos'))
 }
 
 export async function createMonitoredAccountAction(formData: FormData) {

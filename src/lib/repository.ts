@@ -35,6 +35,16 @@ function nowIso() {
   return new Date().toISOString()
 }
 
+function firstNonEmpty(...values: Array<string | null | undefined>) {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim()
+    }
+  }
+
+  return null
+}
+
 function toProfileKey(value: string) {
   return value
     .trim()
@@ -2042,6 +2052,151 @@ function listSnapshotsForVideo(videoId: string) {
   return rows.map(parseSnapshotRow)
 }
 
+export function getVideoRefreshTarget(videoId: string) {
+  const db = getDb()
+  const row = db
+    .prepare(`
+      SELECT
+        videos.id,
+        videos.platform_video_id,
+        videos.url,
+        (
+          SELECT video_snapshots.url
+          FROM video_snapshots
+          WHERE video_snapshots.video_id = videos.id
+          ORDER BY video_snapshots.snapshot_timestamp DESC
+          LIMIT 1
+        ) AS latest_snapshot_url
+      FROM videos
+      WHERE videos.id = ?
+      LIMIT 1
+    `)
+    .get(videoId) as
+    | {
+        id: string
+        platform_video_id: string
+        url: string | null
+        latest_snapshot_url: string | null
+      }
+    | undefined
+
+  if (!row) {
+    return null
+  }
+
+  return {
+    videoId: String(row.id),
+    platformVideoId: String(row.platform_video_id),
+    videoUrl: row.url ? String(row.url) : null,
+    latestSnapshotUrl: row.latest_snapshot_url ? String(row.latest_snapshot_url) : null,
+    sourceUrl: firstNonEmpty(row.latest_snapshot_url, row.url),
+  }
+}
+
+export function createMetricRefreshSnapshot(input: {
+  videoId: string
+  url: string | null
+  likeCount: number | null
+  commentCount: number | null
+  favoriteCount: number | null
+  accessState: VideoAccessState
+  statusReason: string | null
+  snapshotTimestamp?: string | null
+}) {
+  const db = getDb()
+  const snapshotId = randomUUID()
+  const now = nowIso()
+  const snapshotTimestamp = input.snapshotTimestamp ?? now
+  const resolvedUrl = firstNonEmpty(input.url)
+
+  db.exec('BEGIN IMMEDIATE TRANSACTION')
+
+  try {
+    db.prepare(`
+        INSERT INTO video_snapshots (
+          id,
+          video_id,
+          crawl_session_id,
+          snapshot_timestamp,
+          view_count,
+          like_count,
+          comment_count,
+          favorite_count,
+          share_count,
+          access_state,
+          status_reason,
+          url
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        snapshotId,
+        input.videoId,
+        null,
+        snapshotTimestamp,
+        null,
+        input.likeCount,
+        input.commentCount,
+        input.favoriteCount,
+        null,
+        input.accessState,
+        input.statusReason,
+        resolvedUrl,
+      )
+
+    db.prepare(`
+        UPDATE videos
+        SET
+          url = COALESCE(?, url),
+          last_seen_at = ?,
+          last_access_state = ?,
+          updated_at = ?
+        WHERE id = ?
+      `)
+      .run(resolvedUrl, snapshotTimestamp, input.accessState, now, input.videoId)
+
+    db.exec('COMMIT')
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      // Ignore rollback failures and surface the original write error.
+    }
+
+    throw error
+  }
+
+  const row = db.prepare('SELECT * FROM video_snapshots WHERE id = ? LIMIT 1').get(snapshotId) as
+    | Record<string, unknown>
+    | undefined
+
+  if (!row) {
+    throw new Error(`Metric refresh snapshot ${snapshotId} disappeared after insert.`)
+  }
+
+  const snapshot = parseSnapshotRow(row)
+  return {
+    snapshotId: snapshot.id,
+    snapshotTimestamp: snapshot.snapshotTimestamp,
+    snapshot,
+  }
+}
+
+export function findBusyCrawlSessionForSession(sessionProfileId: string) {
+  const db = getDb()
+  const row = db
+    .prepare(`
+      SELECT *
+      FROM crawl_sessions
+      WHERE session_profile_id = ?
+        AND status IN ('queued', 'launching_browser', 'running', 'awaiting_manual_login', 'awaiting_manual_capture')
+      ORDER BY created_at DESC
+      LIMIT 1
+    `)
+    .get(sessionProfileId) as Record<string, unknown> | undefined
+
+  return row ? parseCrawlSessionRow(row) : null
+}
+
 function listTagsForVideo(videoId: string) {
   const db = getDb()
   const rows = db
@@ -2684,6 +2839,11 @@ export function saveAnalysisEvaluation(input: SaveAnalysisEvaluationInput) {
   const latestSnapshot = listSnapshotsForVideo(input.videoId)[0] ?? null
   const keywordContext = getLatestKeywordContextForVideo(input.videoId)
   const now = nowIso()
+  const candidate = input.candidateId
+    ? getTaskCandidateById(input.candidateId)
+    : getLatestTaskCandidateForVideo(input.videoId)
+  const evidenceSnapshotId =
+    latestAiAnalysis?.snapshotId ?? candidate?.lastSnapshotId ?? latestSnapshot?.id ?? null
 
   db.prepare(`
       INSERT INTO analysis_evaluations (
@@ -2702,7 +2862,7 @@ export function saveAnalysisEvaluation(input: SaveAnalysisEvaluationInput) {
     .run(
       randomUUID(),
       input.videoId,
-      latestSnapshot?.id ?? null,
+      evidenceSnapshotId,
       latestAiAnalysis?.id ?? null,
       keywordContext,
       latestAiAnalysis?.providerMode ?? null,
@@ -2711,10 +2871,6 @@ export function saveAnalysisEvaluation(input: SaveAnalysisEvaluationInput) {
       input.reviewerNote,
       now,
     )
-
-  const candidate = input.candidateId
-    ? getTaskCandidateById(input.candidateId)
-    : getLatestTaskCandidateForVideo(input.videoId)
 
   if (!candidate) {
     return
@@ -2729,7 +2885,7 @@ export function saveAnalysisEvaluation(input: SaveAnalysisEvaluationInput) {
         : input.evaluationStatus === 'rejected'
           ? 'Candidate rejected during manual review.'
           : 'Candidate kept in review after an uncertain manual decision.',
-    lastSnapshotId: latestSnapshot?.id ?? candidate.lastSnapshotId,
+    lastSnapshotId: evidenceSnapshotId ?? candidate.lastSnapshotId,
     latestCrawlSessionId: candidate.latestCrawlSessionId,
   })
 

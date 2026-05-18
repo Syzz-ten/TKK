@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import {
   computeGrowthMetrics,
+  formatPositiveDelta,
   normalizeFrameTimestamps,
   shouldSkipHeavyProcessing,
 } from '@/lib/domain/video-metrics'
@@ -59,6 +60,7 @@ describe('computeGrowthMetrics', () => {
       viewRatio: 2,
       likeDelta: 80,
       commentDelta: 12,
+      favoriteDelta: 3,
     })
   })
 
@@ -68,6 +70,27 @@ describe('computeGrowthMetrics', () => {
       viewRatio: null,
       likeDelta: null,
       commentDelta: null,
+      favoriteDelta: null,
     })
+  })
+
+  it('returns null growth values when there is no previous snapshot', () => {
+    assert.deepEqual(computeGrowthMetrics(null, latestSnapshot), {
+      viewDelta: null,
+      viewRatio: null,
+      likeDelta: null,
+      commentDelta: null,
+      favoriteDelta: null,
+    })
+  })
+})
+
+describe('formatPositiveDelta', () => {
+  it('formats only positive deltas with a plus sign', () => {
+    assert.equal(formatPositiveDelta(12), '+12')
+    assert.equal(formatPositiveDelta(1200), '+1,200')
+    assert.equal(formatPositiveDelta(0), null)
+    assert.equal(formatPositiveDelta(-3), null)
+    assert.equal(formatPositiveDelta(null), null)
   })
 })

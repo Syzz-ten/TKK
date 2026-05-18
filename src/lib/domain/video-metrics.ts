@@ -5,6 +5,17 @@ export interface GrowthMetrics {
   viewRatio: number | null
   likeDelta: number | null
   commentDelta: number | null
+  favoriteDelta: number | null
+}
+
+function emptyGrowthMetrics(): GrowthMetrics {
+  return {
+    viewDelta: null,
+    viewRatio: null,
+    likeDelta: null,
+    commentDelta: null,
+    favoriteDelta: null,
+  }
 }
 
 export function normalizeFrameTimestamps(rawValue: string): number[] {
@@ -32,12 +43,11 @@ export function computeGrowthMetrics(
   latestSnapshot: VideoSnapshot | null,
 ): GrowthMetrics {
   if (!latestSnapshot) {
-    return {
-      viewDelta: null,
-      viewRatio: null,
-      likeDelta: null,
-      commentDelta: null,
-    }
+    return emptyGrowthMetrics()
+  }
+
+  if (!previousSnapshot) {
+    return emptyGrowthMetrics()
   }
 
   const previousViews = previousSnapshot?.viewCount ?? null
@@ -46,6 +56,8 @@ export function computeGrowthMetrics(
   const latestLikes = latestSnapshot.likeCount ?? null
   const previousComments = previousSnapshot?.commentCount ?? null
   const latestComments = latestSnapshot.commentCount ?? null
+  const previousFavorites = previousSnapshot?.favoriteCount ?? null
+  const latestFavorites = latestSnapshot.favoriteCount ?? null
 
   const viewDelta =
     previousViews == null || latestViews == null ? null : latestViews - previousViews
@@ -59,12 +71,17 @@ export function computeGrowthMetrics(
     previousComments == null || latestComments == null
       ? null
       : latestComments - previousComments
+  const favoriteDelta =
+    previousFavorites == null || latestFavorites == null
+      ? null
+      : latestFavorites - previousFavorites
 
   return {
     viewDelta,
     viewRatio,
     likeDelta,
     commentDelta,
+    favoriteDelta,
   }
 }
 
@@ -74,4 +91,12 @@ export function formatMetric(value: number | null): string {
   }
 
   return Intl.NumberFormat('en-US').format(value)
+}
+
+export function formatPositiveDelta(value: number | null): string | null {
+  if (value == null || value <= 0) {
+    return null
+  }
+
+  return `+${formatMetric(value)}`
 }

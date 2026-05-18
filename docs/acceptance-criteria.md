@@ -118,6 +118,21 @@
 - [x] If the latest focused-run event has no auditable `platformVideoId/candidateId/snapshotId`, `/tasks` shows an explicit no-evidence state instead of misleading fallback evidence
 - [x] Focused evidence images render only through `/api/frame-captures?path=...` rather than exposing local absolute paths
 
+## Review metric refresh acceptance
+- [x] `/videos` review cards show a safe, clickable, copyable full source-video link, with wrapping/styles preventing layout breakage
+- [x] Review cards show previous and current snapshot timestamps as `上次采集 / 本次采集`
+- [x] Review cards preserve view count, view delta, and ratio fields, and display `—` when values are unavailable
+- [x] Review cards show latest like, comment, and favorite counts from the latest snapshot without backfilling missing latest values from older snapshots
+- [x] Like, comment, and favorite deltas are computed as latest snapshot value minus previous snapshot value
+- [x] Positive deltas render as `+XX`; zero, negative, or null deltas do not render as `+0`
+- [x] Single-video metric refresh reads TikTok DOM counts for likes, comments, and favorites instead of OCR
+- [x] Metric refresh writes a new metric-only `video_snapshots` row with `crawl_session_id = null` when at least one of like/comment/favorite is available
+- [x] Metric refresh does not screenshot, OCR, run AI, enqueue a candidate, change candidate workflow, or increment sourcing-task collection counters
+- [x] Metric refresh refuses to navigate a session with an active/busy crawl run and returns a visible action error
+- [x] If all three refreshed metrics are null, metric refresh returns a visible error and does not write an empty snapshot
+- [x] Manual review does not rebind `candidate.last_snapshot_id` to a metric-only snapshot when an evidence or AI-analysis snapshot exists
+- [x] Metric-only snapshots still participate in growth calculations for the review summary
+
 ## Real-page validation acceptance
 - [x] Clean-start validation from a real session has been performed
 - [x] Blocked-session validation has been performed and no longer misclassifies the run as completed success

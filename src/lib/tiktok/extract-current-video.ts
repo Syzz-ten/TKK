@@ -36,10 +36,35 @@ export interface ExtractedTikTokVideoCandidate {
   statusReason: string | null
 }
 
+export interface RawTikTokVisibleMetricsSample {
+  resolvedUrl: string | null
+  likeText: string | null
+  commentText: string | null
+  favoriteText: string | null
+}
+
+export interface ExtractedTikTokVisibleMetrics {
+  url: string | null
+  likeCount: number | null
+  commentCount: number | null
+  favoriteCount: number | null
+}
+
 function firstNonEmpty(...values: Array<string | null | undefined>) {
   for (const value of values) {
     if (typeof value === 'string' && value.trim()) {
       return value.trim()
+    }
+  }
+
+  return null
+}
+
+function firstVideoUrl(...values: Array<string | null | undefined>) {
+  for (const value of values) {
+    const normalized = firstNonEmpty(value)
+    if (normalized && extractVideoIdFromUrl(normalized)) {
+      return normalized
     }
   }
 
@@ -69,8 +94,14 @@ export function parseTikTokCountText(value: string | null | undefined) {
     return null
   }
 
-  const normalized = value.trim().replace(/[,_\s]/g, '')
-  const match = normalized.match(/^(\d+(?:\.\d+)?)([kmb])?$/i)
+  const countLikeText = value
+    .trim()
+    .replace(/[\u00a0\s]+/g, '')
+    .replace(/,/g, '')
+  const parentheticalCount = countLikeText.match(/[（(](\d+(?:\.\d+)?[kmbKMB万億亿]?)[）)]/)
+  const countTokens = countLikeText.match(/\d+(?:\.\d+)?[kmbKMB万億亿]?/g) ?? []
+  const normalized = parentheticalCount?.[1] ?? (countTokens.length === 1 ? countTokens[0] : '')
+  const match = normalized.match(/^(\d+(?:\.\d+)?)([kmb万億亿])?$/i)
   if (!match) {
     return null
   }
@@ -81,7 +112,18 @@ export function parseTikTokCountText(value: string | null | undefined) {
   }
 
   const suffix = match[2]?.toLowerCase()
-  const multiplier = suffix === 'k' ? 1000 : suffix === 'm' ? 1000000 : suffix === 'b' ? 1000000000 : 1
+  const multiplier =
+    suffix === 'k'
+      ? 1000
+      : suffix === 'm'
+        ? 1000000
+        : suffix === 'b'
+          ? 1000000000
+          : suffix === '万'
+            ? 10000
+            : suffix === '億' || suffix === '亿'
+              ? 100000000
+              : 1
   return Math.round(baseValue * multiplier)
 }
 
@@ -117,8 +159,19 @@ export function normalizeDurationSeconds(value: string | number | null | undefin
 }
 
 export function normalizeTikTokVideoCandidate(raw: RawTikTokPageSample): ExtractedTikTokVideoCandidate {
-  const resolvedUrl = firstNonEmpty(raw.currentUrl, raw.canonicalUrl, raw.shareUrl)
-  const platformVideoId = extractVideoIdFromUrl(resolvedUrl)
+  const preferredSourceUrl =
+    firstVideoUrl(raw.shareUrl, raw.canonicalUrl, raw.currentUrl) ?? firstNonEmpty(raw.shareUrl, raw.canonicalUrl, raw.currentUrl)
+  const platformVideoId = extractVideoIdFromUrl(preferredSourceUrl)
+  const authorHandleFromRaw = firstNonEmpty(raw.authorHandleText, extractAuthorHandleFromUrl(preferredSourceUrl))
+  const normalizedAuthorHandle = authorHandleFromRaw?.replace(/^@/, '') ?? null
+  const assembledSourceUrl =
+    platformVideoId && normalizedAuthorHandle
+      ? `https://www.tiktok.com/@${normalizedAuthorHandle}/video/${platformVideoId}`
+      : null
+  const resolvedUrl =
+    preferredSourceUrl && extractAuthorHandleFromUrl(preferredSourceUrl)
+      ? preferredSourceUrl
+      : firstNonEmpty(assembledSourceUrl, preferredSourceUrl)
   const pageText = raw.pageText.toLowerCase()
 
   let accessState: VideoAccessState = 'active'
@@ -140,7 +193,7 @@ export function normalizeTikTokVideoCandidate(raw: RawTikTokPageSample): Extract
   return {
     platformVideoId,
     url: resolvedUrl,
-    authorHandle: firstNonEmpty(raw.authorHandleText, extractAuthorHandleFromUrl(resolvedUrl)),
+    authorHandle: normalizedAuthorHandle,
     authorAccountId: null,
     caption: firstNonEmpty(raw.captionText),
     durationSeconds: normalizeDurationSeconds(raw.videoDurationSeconds),
@@ -153,6 +206,85 @@ export function normalizeTikTokVideoCandidate(raw: RawTikTokPageSample): Extract
     accessState,
     statusReason,
   }
+}
+
+export function normalizeTikTokVisibleMetrics(raw: RawTikTokVisibleMetricsSample): ExtractedTikTokVisibleMetrics {
+  return {
+    url: firstVideoUrl(raw.resolvedUrl),
+    likeCount: parseTikTokCountText(raw.likeText),
+    commentCount: parseTikTokCountText(raw.commentText),
+    favoriteCount: parseTikTokCountText(raw.favoriteText),
+  }
+}
+
+export async function extractTikTokVisibleMetrics(page: Page): Promise<ExtractedTikTokVisibleMetrics> {
+  const extractionScript = `(() => {
+    const visibleTextFromSelectors = (selectors) => {
+      for (const selector of selectors) {
+        const elements = Array.from(document.querySelectorAll(selector))
+        for (const element of elements) {
+          const style = window.getComputedStyle(element)
+          const rect = element.getBoundingClientRect()
+          if (style.visibility === 'hidden' || style.display === 'none' || rect.width <= 0 || rect.height <= 0) {
+            continue
+          }
+
+          const text = element.textContent?.trim()
+          if (text) {
+            return text
+          }
+        }
+      }
+
+      return null
+    }
+
+    const textNearButton = (buttonSelectors) => {
+      for (const selector of buttonSelectors) {
+        const element = document.querySelector(selector)
+        const candidate = element?.closest('button, div, span')?.parentElement?.textContent?.trim()
+        if (candidate) {
+          return candidate
+        }
+      }
+
+      return null
+    }
+
+    const canonicalLink = document.querySelector('link[rel="canonical"]')
+    const shareInput = Array.from(document.querySelectorAll('input')).find((element) => {
+      return typeof element.value === 'string' && element.value.includes('tiktok.com/@') && element.value.includes('/video/')
+    })
+
+    return {
+      resolvedUrl: shareInput?.value || canonicalLink?.getAttribute('href') || window.location.href,
+      likeText: visibleTextFromSelectors([
+        '[data-e2e="like-count"]',
+        '[data-e2e="browse-like-count"]',
+      ]),
+      commentText:
+        visibleTextFromSelectors([
+          '[data-e2e="comment-count"]',
+          '[data-e2e="browse-comment-count"]',
+        ]) || visibleTextFromSelectors(['[role="tab"]', '[data-e2e*="comment"]']),
+      favoriteText:
+        visibleTextFromSelectors([
+          '[data-e2e="undefined-count"]',
+          '[data-e2e="collect-count"]',
+          '[data-e2e="browse-collect-count"]',
+          '[data-e2e="favorite-count"]',
+        ]) || textNearButton([
+          '[data-e2e="undefined-icon"]',
+          '[data-e2e="collect-icon"]',
+          '[aria-label*="收藏"]',
+          '[aria-label*="Favorite"]',
+          '[aria-label*="Save"]',
+        ]),
+    }
+  })()`
+
+  const raw = (await page.evaluate(extractionScript)) as RawTikTokVisibleMetricsSample
+  return normalizeTikTokVisibleMetrics(raw)
 }
 
 export async function extractCurrentTikTokVideo(page: Page) {
@@ -195,9 +327,9 @@ export async function extractCurrentTikTokVideo(page: Page) {
       ]) ?? (ogDescription ? ogDescription.getAttribute('content') : null),
       publishTimeText: timeElement?.textContent?.trim() ?? null,
       publishTimeDatetime: timeElement ? timeElement.getAttribute('datetime') : null,
-      likeText: textFromSelectors(['[data-e2e="like-count"]']),
-      commentText: textFromSelectors(['[data-e2e="comment-count"]']),
-      favoriteText: textFromSelectors(['[data-e2e="undefined-count"]', '[data-e2e="collect-count"]']),
+      likeText: textFromSelectors(['[data-e2e="like-count"]', '[data-e2e="browse-like-count"]']),
+      commentText: textFromSelectors(['[data-e2e="comment-count"]', '[data-e2e="browse-comment-count"]']),
+      favoriteText: textFromSelectors(['[data-e2e="undefined-count"]', '[data-e2e="collect-count"]', '[data-e2e="browse-collect-count"]']),
       shareText: textFromSelectors(['[data-e2e="share-count"]']),
       viewText: textFromSelectors(['[data-e2e="video-views"]', '[data-e2e="browse-view-count"]']),
       videoDurationSeconds:
